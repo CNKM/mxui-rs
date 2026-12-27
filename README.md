@@ -12,7 +12,7 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文
 | --- | --- |
 | ![封面网格](docs/screenshots/02-grid.png) | ![详情面板](docs/screenshots/03-detail.png) |
 
-| 设置（常规 / 路径 / MAME 选项 / 外观） | MAME 选项（318 项，中文说明 + 分类页签） | 筛选 |
+| 设置（常规 / 路径 / MAME 选项 / 外观 / 关于） | MAME 选项（318 项，中文说明 + 分类页签） | 筛选 |
 | --- | --- | --- |
 | ![设置](docs/screenshots/04-settings.png) | ![MAME 选项](docs/screenshots/05-mame-ini.png) | ![筛选](docs/screenshots/06-filters.png) |
 
@@ -102,7 +102,7 @@ docs/
 | --- | --- |
 | `<exe>\data\config.json` | 启动时（首次/配置变化）、保存设置、收藏/上次运行机台 |
 | `<exe>\data\mxui.db`（+ `-wal`/`-shm` 临时文件） | 导入机台/DAT、审计结果、收藏、游玩次数、好玩度 |
-| `<mame_dir>\mame.ini`（另备份 `mame.ini.mxui-rs.bak`） | 仅在设置里“保存到 mame.ini”时 |
+| `<mame_dir>\mame.ini`（另备份 `mame.ini.mxui-rs.bak`） | 仅在设置 → MAME 选项里点「保存设置」时 |
 | `<mame_dir>\ipscache\roms\<romset>.zip`、`ipscache\cfg\` | 仅在应用 IPS 补丁时 |
 
 除此之外程序只读；MAME 进程自身会按其 `mame.ini` 写 cfg/nvram/snap 等目录。

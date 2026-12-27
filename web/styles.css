@@ -594,3 +594,18 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .boot-note { margin: 14px 0 0; font-size: 12px; line-height: 1.6; color: var(--txt-2); }
 .boot-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
 .boot-actions:empty { display: none; }
+
+/* ---------- settings → about ---------- */
+.about-card { display: flex; flex-direction: column; gap: 16px; }
+.about-brand { display: flex; align-items: center; gap: 14px; }
+.about-logo { width: 46px; height: 46px; flex: none; display: grid; place-items: center; border-radius: 14px; font-weight: 800; font-size: 22px; color: #041018; background: var(--grad); box-shadow: 0 10px 30px rgba(129, 140, 248, .35); }
+.about-name { font-size: 16px; font-weight: 700; color: var(--txt); letter-spacing: .3px; }
+.about-name i { font-style: normal; font-size: 11.5px; font-family: var(--mono); color: var(--txt-3); margin-left: 8px; }
+.about-sub { font-size: 12.5px; color: var(--txt-3); margin-top: 3px; }
+.about-rows { display: flex; flex-direction: column; padding: 2px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, .025); }
+.about-row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid rgba(255, 255, 255, .05); font-size: 13px; }
+.about-row:last-child { border-bottom: none; }
+.about-row span { width: 72px; flex: none; color: var(--txt-3); font-size: 12px; }
+.about-row b { font-weight: 600; color: var(--txt); }
+.about-row a { color: var(--accent); text-decoration: none; word-break: break-all; }
+.about-row a:hover { text-decoration: underline; }

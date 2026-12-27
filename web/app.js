@@ -1041,6 +1041,7 @@ async function openSettings(tab = 'general') {
     <button class="modal-tab" data-st="paths">路径</button>
     <button class="modal-tab" data-st="ini">MAME 选项</button>
     <button class="modal-tab" data-st="appearance">外观</button>
+    <button class="modal-tab" data-st="about">关于</button>
   </div>
   <div class="modal-body" id="set-body"></div>
   <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">关闭</button><button class="btn primary" id="set-save">保存设置</button></div>`;
@@ -1063,7 +1064,8 @@ async function openSettings(tab = 'general') {
   };
   const renderTab = async () => {
     m.querySelectorAll('.modal-tab').forEach((b) => b.classList.toggle('active', b.dataset.st === curTab));
-    m.querySelector('#set-save').textContent = curTab === 'ini' ? '保存到 mame.ini' : '保存设置';
+    // the save button always reads 保存设置 (no per-tab renaming: it confused people)
+    m.querySelector('#set-save').style.display = curTab === 'about' ? 'none' : '';
     if (curTab === 'general') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">界面语言<small>文件夹分类名称切换</small></div><select id="st-lang"><option value="zh">简体中文</option><option value="en">English</option></select></div>
@@ -1092,6 +1094,21 @@ async function openSettings(tab = 'general') {
     } else if (curTab === 'ini') {
       closeCSelect();
       await renderIniTab(body);
+    } else if (curTab === 'about') {
+      closeCSelect();
+      const ver = (S.info && S.info.version) || '';
+      body.innerHTML = `
+      <div class="about-card">
+        <div class="about-brand">
+          <span class="about-logo">M</span>
+          <div><div class="about-name">MXUI·RS<i>v${esc(ver)}</i></div><div class="about-sub">MAME 街机前端 · Rust 后端 + 浏览器界面</div></div>
+        </div>
+        <div class="about-rows">
+          <div class="about-row"><span>基于</span><b>MXUI 重新构建</b></div>
+          <div class="about-row"><span>原作者</span><b>PeerLessSoul</b></div>
+          <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs" target="_blank" rel="noopener">https://github.com/CNKM/mxui-rs</a></div>
+        </div>
+      </div>`;
     }
     enhanceControls(body);
   };
