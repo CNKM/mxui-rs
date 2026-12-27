@@ -1,0 +1,187 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunDefaults {
+    pub state: String,
+    pub autosave: bool,
+    pub record: bool,
+    pub playback: bool,
+    pub input_dir: String,
+    pub snapshot_dir: String,
+    pub nvram_dir: String,
+    pub mngwrite: bool,
+    pub aviwrite: bool,
+    pub wavwrite: bool,
+    pub extra: String,
+}
+
+impl Default for RunDefaults {
+    fn default() -> Self {
+        RunDefaults {
+            state: String::new(),
+            autosave: false,
+            record: false,
+            playback: false,
+            input_dir: String::new(),
+            snapshot_dir: String::new(),
+            nvram_dir: String::new(),
+            mngwrite: false,
+            aviwrite: false,
+            wavwrite: false,
+            extra: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub mame_dir: String,
+    pub mame_exe: String,
+    pub port: u16,
+    pub open_browser: bool,
+    pub lang: String,
+    pub theme: String,
+    pub view: String,
+    pub icon_size: u32,
+    pub hide_console: bool,
+    pub extra_args: String,
+    pub last_machine: String,
+    pub last_folder: String,
+    pub art_dirs: HashMap<String, String>,
+    pub auto_audit: bool,
+    pub run_defaults: RunDefaults,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            mame_dir: String::new(),
+            mame_exe: "mame.exe".to_string(),
+            port: 17890,
+            open_browser: true,
+            lang: "zh".to_string(),
+            theme: "aurora".to_string(),
+            view: "list".to_string(),
+            icon_size: 36,
+            hide_console: true,
+            extra_args: String::new(),
+            last_machine: String::new(),
+            last_folder: "all".to_string(),
+            art_dirs: HashMap::new(),
+            auto_audit: true,
+            run_defaults: RunDefaults::default(),
+        }
+    }
+}
+
+/// Data directory: always `<exe dir>\data` (portable layout: config.json + mxui.db live next to
+/// the executable). `MXUI_RS_DIR` overrides it.
+pub fn config_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("MXUI_RS_DIR") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    exe_dir().join("data")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+pub fn db_path() -> PathBuf {
+    config_dir().join("mxui.db")
+}
+
+pub fn load() -> Config {
+    let p = config_path();
+    if let Ok(s) = std::fs::read_to_string(&p) {
+        if let Ok(c) = serde_json::from_str::<Config>(&s) {
+            return c;
+        }
+    }
+    Config::default()
+}
+
+pub fn save(cfg: &Config) -> std::io::Result<()> {
+    let dir = config_dir();
+    std::fs::create_dir_all(&dir)?;
+    let s = serde_json::to_string_pretty(cfg).unwrap_or_else(|_| "{}".to_string());
+    std::fs::write(config_path(), s)
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn looks_like_mame_dir(p: &Path) -> bool {
+    if !p.is_dir() {
+        return false;
+    }
+    p.join("mame.exe").is_file() || p.join("mame.ini").is_file()
+}
+
+/// Try to find a MAME installation directory when the config has none.
+pub fn detect_mame_dir() -> Option<String> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    cands.push(exe_dir());
+    if let Ok(v) = std::env::var("MAME_DIR") {
+        if !v.is_empty() {
+            cands.push(PathBuf::from(v));
+        }
+    }
+    // Sibling of the exe dir (e.g. exe in a tools folder next to mame)
+    if let Some(par) = exe_dir().parent().map(|p| p.to_path_buf()) {
+        cands.push(par);
+    }
+    // No hard-coded machine paths here: if none of the portable candidates matches, the UI asks
+    // the user to pick the MAME folder on first start (设置 → 路径, or the boot prompt).
+    // PATH search
+    if let Ok(path) = std::env::var("PATH") {
+        for seg in path.split(';') {
+            let p = PathBuf::from(seg.trim());
+            if p.join("mame.exe").is_file() {
+                cands.push(p);
+            }
+        }
+    }
+    for c in cands {
+        if looks_like_mame_dir(&c) {
+            if let Ok(abs) = std::fs::canonicalize(&c) {
+                let s = abs.to_string_lossy().to_string();
+                // strip \\?\ prefix
+                let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+impl Config {
+    pub fn mame_exe_path(&self) -> PathBuf {
+        let exe = if self.mame_exe.trim().is_empty() {
+            "mame.exe"
+        } else {
+            self.mame_exe.trim()
+        };
+        let p = PathBuf::from(exe);
+        if p.is_absolute() {
+            p
+        } else {
+            Path::new(&self.mame_dir).join(p)
+        }
+    }
+    pub fn dir(&self) -> PathBuf {
+        PathBuf::from(&self.mame_dir)
+    }
+}

@@ -1,0 +1,1298 @@
+'use strict';
+/* ============================================================
+   MXUI·RS frontend (vanilla ES2020, no deps)
+   ============================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtNum = (n) => (Number(n) || 0).toLocaleString('en-US');
+const fmtSize = (b) => {
+  b = Number(b) || 0;
+  if (b >= 1 << 30) return (b / (1 << 30)).toFixed(2) + ' GB';
+  if (b >= 1 << 20) return (b / (1 << 20)).toFixed(2) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+  return b + ' B';
+};
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let m = r.status + ' ' + r.statusText;
+    try { const j = await r.json(); if (j.error) m = j.error; } catch {}
+    throw new Error(m);
+  }
+  const ct = r.headers.get('content-type') || '';
+  if (ct.includes('json')) return r.json();
+  return r.text();
+}
+
+const ROW_H = 64;
+const CHUNK = 60;
+const FIRST_BATCH = 300; // first list request loads several screens at once so rows are filled right away
+
+const S = {
+  info: null,
+  cfg: {},
+  folders: [],
+  favSet: new Set(),
+  folder: 'all',
+  q: '',
+  filters: { mt: 7, rt: 3, ds: 7, ct: 3, me: 3, st: 3, chd: 3 },
+  sort: 'desc',
+  asc: true,
+  view: 'list',
+  total: null,
+  cache: new Map(),
+  pending: new Set(),
+  selected: null,
+  detail: null,
+  infoTexts: null,
+  artKinds: null,
+  detailTab: 'art',
+  running: null,
+  lastExitAt: 0,
+  busy: false,
+  heroName: null,
+  hero: null,
+  folderOpen: new Set(['group:type']),
+  folderShowAll: new Set(),
+  railQuery: '',
+};
+
+/* ---------------- toast ---------------- */
+function toast(title, msg = '', type = '') {
+  const root = $('#toast-root');
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  const icon = type === 'ok' ? '✓' : type === 'err' ? '✕' : 'ℹ';
+  el.innerHTML = `<div class="ti">${icon}</div><div style="min-width:0"><b>${esc(title)}</b>${msg ? `<small>${esc(msg)}</small>` : ''}</div>`;
+  root.appendChild(el);
+  setTimeout(() => { el.style.transition = 'opacity .3s, transform .3s'; el.style.opacity = '0'; el.style.transform = 'translateY(6px)'; setTimeout(() => el.remove(), 320); }, type === 'err' ? 7000 : 3600);
+}
+
+/* ---------------- modal ---------------- */
+function openModal(html, { wide = false, onClose = null, cls = '' } = {}) {
+  const root = $('#modal-root');
+  const back = document.createElement('div');
+  back.className = 'modal-backdrop';
+  back.innerHTML = `<div class="modal glass ${cls}" style="${wide ? 'width:min(1040px,calc(100vw - 48px))' : ''}">${html}</div>`;
+  back.addEventListener('mousedown', (e) => { if (e.target === back) closeModal(); });
+  root.appendChild(back);
+  back._onClose = onClose;
+  enhanceControls(back);
+  return back;
+}
+function closeModal() {
+  closeCSelect();
+  const root = $('#modal-root');
+  const last = root.lastElementChild;
+  if (!last) return;
+  if (last._onClose) try { last._onClose(); } catch {}
+  last.remove();
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (openCSelect) { closeCSelect(); return; }
+    if (!$('#lightbox').classList.contains('hidden')) { $('#lightbox').classList.add('hidden'); return; }
+    if ($('#modal-root').lastElementChild) { closeModal(); return; }
+    if (document.activeElement === $('#search') && $('#search').value) { $('#search').value = ''; onSearchInput(); return; }
+  }
+});
+
+/* ---------------- status ---------------- */
+function setStatus(text, kind = 'ok') {
+  $('#status-text').textContent = text;
+  const d = $('#status-dot');
+  d.className = 'pulse-dot' + (kind === 'busy' ? ' busy' : kind === 'err' ? ' err' : '');
+}
+
+const STAGE_LABEL = {
+  init: '正在初始化数据库',
+  listxml: '正在读取 MAME 机台列表 (-listxml)',
+  'db-import': '正在写入 SQLite 数据库',
+  dats: '正在导入 DAT 资料',
+  'roms-index': '正在索引 ROM 压缩包',
+  audit: '正在审计 ROM',
+  compact: '正在整理数据库（VACUUM）',
+};
+
+/* ---------------- state poll ---------------- */
+let pollTimer = null;
+let lastCount = -1;
+async function pollState() {
+  try {
+    const st = await api('/api/state');
+    const first = !S.info;
+    S.info = st;
+    S.cfg = st.config;
+    const sp = $('#stat-plays');
+    if (sp) {
+      sp.textContent = fmtNum(st.plays ?? 0);
+      const rt = st.rating || {};
+      $('#stat-rating').textContent = rt.rated > 0 ? Number(rt.avg).toFixed(1) : '—';
+      $('#stat-rated').textContent = fmtNum(rt.rated ?? 0);
+    }
+    if (st.version) document.querySelectorAll('.app-ver').forEach((el) => { el.textContent = 'v' + st.version; });
+    if (first) applyConfigToUi();
+
+    // progress / status
+    const prog = st.progress || {};
+    if (prog.stage && prog.stage !== 'idle') {
+      setStatus(STAGE_LABEL[prog.stage] || prog.stage, 'busy');
+      const pct = prog.total > 0 ? Math.min(100, Math.round((prog.cur / prog.total) * 100)) : 0;
+      $('#progress-fill').style.width = (prog.total > 0 ? pct : (prog.cur > 0 ? 100 : 0)) + '%';
+      $('#progress-fill').style.opacity = prog.total > 0 ? 1 : .6;
+      $('#progress-text').textContent = prog.total > 0
+        ? `${fmtNum(prog.cur)} / ${fmtNum(prog.total)} · ${pct}%`
+        : (prog.cur > 0 ? `${fmtNum(prog.cur)} 台` : '');
+    } else {
+      $('#progress-fill').style.width = '0%';
+      $('#progress-text').textContent = '';
+      if (!st.running) setStatus(st.machine_count > 0 ? '就绪' : (st.mame_exe_exists ? '准备中…' : '未找到 MAME，请打开设置'), st.mame_exe_exists ? 'ok' : 'err');
+    }
+    updateBootModal(st, prog);
+
+    // running
+    const r = st.running;
+    const runEl = $('#status-running');
+    const stopBtn = $('#btn-stop');
+    if (r) {
+      runEl.innerHTML = `<span class="run-pill"><span class="dot ok"></span>运行中 · ${esc(r.name)}</span>`;
+      stopBtn.classList.remove('hidden');
+      S.running = r;
+    } else {
+      runEl.innerHTML = '';
+      stopBtn.classList.add('hidden');
+      S.running = null;
+    }
+
+    // exit notifications
+    if (st.last_exit && st.last_exit.at !== S.lastExitAt) {
+      if (S.lastExitAt !== 0 || !first) {
+        const le = st.last_exit;
+        if (le.code === 0) toast(`已退出：${le.name}`, '进程正常结束', 'ok');
+        else toast(`进程退出（代码 ${le.code}）：${le.name}`, (le.stderr || le.stdout || '').slice(-500), 'err');
+      }
+      S.lastExitAt = st.last_exit.at;
+    }
+
+    // counts changed (import / audit finished)
+    if (st.machine_count !== lastCount) {
+      lastCount = st.machine_count;
+      $('#rail-count').textContent = fmtNum(st.machine_count) + ' 台';
+      $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
+      if (!first) { await loadFolders(); reloadList(); }
+    }
+    if (st.busy !== S.busy) {
+      S.busy = st.busy;
+      if (!st.busy && !first) { await loadFolders(); reloadList(); loadHero(); }
+    }
+    if (first) {
+      $('#rail-count').textContent = fmtNum(st.machine_count) + ' 台';
+      $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
+    }
+  } catch (e) {
+    setStatus('无法连接后端', 'err');
+  } finally {
+    pollTimer = setTimeout(pollState, S.running || S.busy ? 900 : 2500);
+  }
+}
+
+function applyConfigToUi() {
+  const cfg = S.cfg || {};
+  S.view = cfg.view === 'grid' ? 'grid' : 'list';
+  $$('#view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.view === S.view));
+  $('#sort').value = S.sort;
+  document.documentElement.style.setProperty('--icon-size', (cfg.icon_size || 36) + 'px');
+}
+
+/* ---------------- folders / rail ---------------- */
+async function loadFolders() {
+  try {
+    const data = await api('/api/folders');
+    S.folders = data.folders || [];
+    S.favSet = new Set(data.favorites || []);
+    renderRail();
+    updateResultInfo();
+  } catch (e) { /* ignore */ }
+}
+
+function L(zh, en) { return (S.cfg && S.cfg.lang === 'en') ? en : zh; }
+
+const FOLDER_ICONS = {
+  all: '◈', favorite: '★', available: '▶', unavailable: '◌',
+  'group:type': '▣', 'group:dump': '✦', 'group:flags': '✧', 'group:clone': '⧉',
+  'group:manufacturer': '▤', 'group:source': '⌗', 'group:year': '◷', 'group:player': '♟',
+  'group:display': '▭', 'group:resolution': '▦', 'group:refresh': '⟳', 'group:channel': '♪',
+  'group:ctrl': '✛', 'group:cpu': '⚙', 'group:custom': '❖',
+};
+
+function renderRail() {
+  const tree = $('#rail-tree');
+  const q = S.railQuery.trim().toLowerCase();
+  let html = `<div class="rail-search"><input id="rail-q" placeholder="${L('筛选分类…', 'Filter…')}" value="${esc(S.railQuery)}"></div>`;
+  html += `<div class="rail-label">${L('游戏库', 'Library')}</div>`;
+  for (const f of S.folders) {
+    if (f.children) {
+      if (q && !f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)) && !(f.zh + f.en).toLowerCase().includes(q)) continue;
+      const open = S.folderOpen.has(f.id) || (q && f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)));
+      html += `<div class="rail-group ${open ? 'open' : ''}" data-gid="${esc(f.id)}">`;
+      html += `<button class="rail-item" data-toggle="${esc(f.id)}"><span class="ri-caret">▶</span><span class="ri-ico">${FOLDER_ICONS[f.id] || '▸'}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+      html += `<div class="rail-kids">`;
+      let kids = f.children;
+      if (q) kids = kids.filter((c) => (c.zh + c.en + c.id).toLowerCase().includes(q));
+      const showAll = S.folderShowAll.has(f.id) || q;
+      const limit = 40;
+      const shown = showAll ? kids : kids.slice(0, limit);
+      for (const c of shown) {
+        html += `<button class="rail-item ${S.folder === c.id ? 'active' : ''}" data-folder="${esc(c.id)}" title="${esc(c.id)}"><span class="ri-name">${esc(L(c.zh, c.en))}</span><span class="ri-count">${fmtNum(c.count)}</span></button>`;
+      }
+      if (!showAll && kids.length > limit) {
+        html += `<button class="rail-more" data-more="${esc(f.id)}">+ ${kids.length - limit} ${L('更多', 'more')}</button>`;
+      }
+      html += `</div></div>`;
+    } else {
+      if (q && !(f.zh + f.en + f.id).toLowerCase().includes(q)) continue;
+      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}" data-folder="${esc(f.id)}"><span class="ri-ico">${FOLDER_ICONS[f.id] || '▸'}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+    }
+  }
+  tree.innerHTML = html;
+  const rq = $('#rail-q');
+  if (rq) {
+    rq.addEventListener('input', debounce((e) => { S.railQuery = e.target.value; renderRail(); const el = $('#rail-q'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 160));
+  }
+}
+
+$('#rail-tree').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-folder],[data-toggle],[data-more]');
+  if (!t) return;
+  if (t.dataset.toggle) {
+    const id = t.dataset.toggle;
+    if (S.folderOpen.has(id)) S.folderOpen.delete(id); else S.folderOpen.add(id);
+    renderRail();
+    return;
+  }
+  if (t.dataset.more) { S.folderShowAll.add(t.dataset.more); renderRail(); return; }
+  if (t.dataset.folder) {
+    setFolder(t.dataset.folder);
+  }
+});
+
+function setFolder(id) {
+  S.folder = id;
+  renderRail();
+  reloadList();
+  loadHero();
+}
+function findFolder(id) {
+  for (const f of S.folders) {
+    if (f.id === id) return f;
+    if (f.children) for (const c of f.children) if (c.id === id) return c;
+  }
+  return null;
+}
+
+/* ---------------- filters chips ---------------- */
+function activeFilterChips() {
+  const chips = [];
+  const f = S.filters;
+  if (f.mt !== 7) {
+    const names = [f.mt & 1 ? '街机' : '', f.mt & 2 ? '家用机' : '', f.mt & 4 ? '系统' : '', f.mt & 8 ? '设备' : ''].filter(Boolean);
+    chips.push({ key: 'mt', text: '类型：' + (names.join(' / ') || '无'), reset: { mt: 7 }, warn: false });
+  }
+  if (f.rt !== 3) chips.push({ key: 'rt', text: f.rt === 1 ? '仅可运行' : '仅不可运行', reset: { rt: 3 } });
+  if (f.ds !== 7) {
+    const n = [f.ds & 1 ? 'Good' : '', f.ds & 2 ? 'Imperfect' : '', f.ds & 4 ? 'Preliminary' : ''].filter(Boolean);
+    chips.push({ key: 'ds', text: '模拟：' + (n.join('/') || '无'), reset: { ds: 7 } });
+  }
+  if (f.ct !== 3) chips.push({ key: 'ct', text: f.ct === 1 ? '仅原版' : '仅克隆', reset: { ct: 3 } });
+  if (f.me !== 3) chips.push({ key: 'me', text: f.me === 1 ? '仅机械机台' : '仅非机械', reset: { me: 3 } });
+  if (f.st !== 3) chips.push({ key: 'st', text: f.st === 1 ? '仅含采样' : '仅无采样', reset: { st: 3 } });
+  if (f.chd !== 3) chips.push({ key: 'chd', text: f.chd === 1 ? '仅含 CHD' : '仅无 CHD', reset: { chd: 3 } });
+  if (S.q.trim()) chips.push({ key: 'q', text: '搜索：' + S.q.trim(), reset: { q: '' } });
+  return chips;
+}
+
+function renderFilterChips() {
+  const box = $('#filter-chips');
+  const chips = activeFilterChips();
+  let html = `<button class="fchip" id="btn-filter" style="color:var(--txt-2);background:rgba(255,255,255,.05);border-color:var(--line)">☰ ${L('筛选', 'Filters')}</button>`;
+  for (const c of chips) {
+    html += `<span class="fchip ${c.warn ? 'warn' : ''}">${esc(c.text)}<button data-chip="${esc(c.key)}">×</button></span>`;
+  }
+  box.innerHTML = html;
+  $('#btn-filter').addEventListener('click', openFilterModal);
+  box.querySelectorAll('[data-chip]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.chip;
+    if (k === 'q') { $('#search').value = ''; S.q = ''; $('#search').classList.remove('has-text'); }
+    else if (k === 'mt') S.filters.mt = 7;
+    else if (k === 'rt') S.filters.rt = 3;
+    else if (k === 'ds') S.filters.ds = 7;
+    else if (k === 'ct') S.filters.ct = 3;
+    else if (k === 'me') S.filters.me = 3;
+    else if (k === 'st') S.filters.st = 3;
+    else if (k === 'chd') S.filters.chd = 3;
+    renderFilterChips();
+    reloadList();
+  }));
+}
+
+function openFilterModal() {
+  const f = S.filters;
+  const cb = (name, val, label, checked) => `<label style="display:flex;align-items:center;gap:8px;padding:6px 4px;font-size:13px;cursor:pointer"><input type="checkbox" data-f="${name}" value="${val}" ${checked ? 'checked' : ''} style="accent-color:#22d3ee;width:15px;height:15px">${label}</label>`;
+  const html = `
+  <div class="modal-head"><h3>${L('筛选条件', 'Filters')}</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-body">
+    <div class="sec-title">机台类型</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
+      ${cb('mt', 1, '街机 Arcade', f.mt & 1)}${cb('mt', 2, '家用机 Console', f.mt & 2)}${cb('mt', 4, '电脑/系统 System', f.mt & 4)}${cb('mt', 8, '设备 Device', f.mt & 8)}
+    </div>
+    <div class="sec-title">模拟状态 (Driver)</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
+      ${cb('ds', 1, 'Good · 完全可玩', f.ds & 1)}${cb('ds', 2, 'Imperfect · 不完全', f.ds & 2)}${cb('ds', 4, 'Preliminary · 初步', f.ds & 4)}
+    </div>
+    <div class="sec-title">可运行性</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
+      ${cb('rt', 1, 'Runnable 可运行', f.rt & 1)}${cb('rt', 2, 'UnRunnable 不可运行', f.rt & 2)}
+    </div>
+    <div class="sec-title">其他</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
+      ${cb('ct', 1, '原版 Original', f.ct & 1)}${cb('ct', 2, '克隆 Clone', f.ct & 2)}
+      ${cb('me', 1, '机械机台', f.me & 1)}${cb('me', 2, '非机械', f.me & 2)}
+      ${cb('st', 1, '含采样音效', f.st & 1)}${cb('st', 2, '无采样', f.st & 2)}
+      ${cb('chd', 1, '含 CHD', f.chd & 1)}${cb('chd', 2, '无 CHD', f.chd & 2)}
+    </div>
+  </div>
+  <div class="modal-foot"><button class="btn ghost" id="flt-reset">恢复默认</button><button class="btn primary" id="flt-apply">应用筛选</button></div>`;
+  const m = openModal(html);
+  m.querySelector('#flt-reset').addEventListener('click', () => {
+    S.filters = { mt: 7, rt: 3, ds: 7, ct: 3, me: 3, st: 3, chd: 3 };
+    closeModal(); renderFilterChips(); reloadList();
+  });
+  m.querySelector('#flt-apply').addEventListener('click', () => {
+    const get = (n, def) => { let v = 0; m.querySelectorAll(`input[data-f="${n}"]:checked`).forEach((i) => { v |= Number(i.value); }); return v || 0; };
+    S.filters = { mt: get('mt'), rt: get('rt'), ds: get('ds'), ct: get('ct'), me: get('me'), st: get('st'), chd: get('chd') };
+    if (S.filters.mt === 0) S.filters.mt = 15;
+    if (S.filters.ds === 0) S.filters.ds = 7;
+    if (S.filters.rt === 0) S.filters.rt = 3;
+    if (S.filters.ct === 0) S.filters.ct = 3;
+    if (S.filters.me === 0) S.filters.me = 3;
+    if (S.filters.st === 0) S.filters.st = 3;
+    if (S.filters.chd === 0) S.filters.chd = 3;
+    closeModal(); renderFilterChips(); reloadList();
+  });
+}
+
+/* ---------------- games list ---------------- */
+function listParams(offset, limit) {
+  const p = new URLSearchParams();
+  p.set('folder', S.folder);
+  if (S.q.trim()) p.set('q', S.q.trim());
+  p.set('mt', S.filters.mt);
+  p.set('rt', S.filters.rt);
+  p.set('ds', S.filters.ds);
+  p.set('ct', S.filters.ct);
+  p.set('me', S.filters.me);
+  p.set('st', S.filters.st);
+  p.set('chd', S.filters.chd);
+  p.set('sort', S.sort);
+  p.set('asc', S.asc ? '1' : '0');
+  p.set('offset', offset);
+  p.set('limit', limit);
+  if (offset > 0 && S.total != null) p.set('total', S.total);
+  return p.toString();
+}
+
+let listGen = 0;
+let dataVer = 0;
+let lastRenderKey = '';
+// selection-only update: toggle the .sel class in place, never rebuild the visible rows
+function syncSelection() {
+  document.querySelectorAll('#list-items .row, #list-items .gcard').forEach((el) => {
+    el.classList.toggle('sel', el.dataset.name === S.selected);
+  });
+}
+function syncFavStar(name) {
+  const on = S.favSet.has(name);
+  document.querySelectorAll('#list-items [data-name]').forEach((el) => {
+    if (el.dataset.name !== name) return;
+    let star = el.querySelector('.fav-star');
+    if (on && !star) {
+      star = document.createElement('span');
+      star.className = 'fav-star'; star.title = '收藏'; star.textContent = '★';
+      (el.querySelector('.row-badges') || el).prepend(star);
+    } else if (!on && star) star.remove();
+  });
+}
+function reloadList() {
+  listGen++;
+  resetRows();
+  dataVer++;
+  S.cache.clear();
+  S.pending.clear();
+  S.total = null;
+  $('#list-wrap').scrollTop = 0;
+  $('#list-items').innerHTML = '';
+  $('#list-empty').classList.add('hidden');
+  updateResultInfo();
+  fetchChunk(0, listGen);
+}
+
+async function fetchChunk(ci, gen) {
+  if (S.pending.has(ci)) return;
+  S.pending.add(ci);
+  const offset = ci * CHUNK;
+  const limit = ci === 0 ? FIRST_BATCH : CHUNK;
+  try {
+    const data = await api('/api/games?' + listParams(offset, limit));
+    if (gen !== listGen) return;
+    S.total = data.total;
+    if (data.rows && data.rows.length) dataVer++;
+    (data.rows || []).forEach((row, i) => S.cache.set(offset + i, row));
+    updateResultInfo();
+    renderVisible();
+  } catch (e) {
+    if (gen === listGen) toast('加载列表失败', e.message, 'err');
+  } finally {
+    S.pending.delete(ci);
+  }
+}
+
+function updateResultInfo() {
+  const el = $('#result-info');
+  if (!el) return;
+  if (S.total == null) { el.textContent = '载入中…'; return; }
+  const shown = S.cache.size;
+  el.textContent = `${fmtNum(S.total)} 个结果`;
+  const empty = S.total === 0 && S.cache.size === 0 && !S.pending.size;
+  $('#list-empty').classList.toggle('hidden', !empty);
+}
+
+function ensureChunks(from, to, gen) {
+  const c0 = Math.max(0, Math.floor(from / CHUNK));
+  const c1 = Math.floor(to / CHUNK);
+  for (let c = c0; c <= c1; c++) {
+    if (S.total != null && c * CHUNK >= S.total) continue;
+    let missing = false;
+    for (let i = c * CHUNK; i < Math.min((c + 1) * CHUNK, S.total ?? Infinity); i++) {
+      if (!S.cache.has(i)) { missing = true; break; }
+    }
+    if (missing) fetchChunk(c, gen);
+  }
+}
+
+function driverDot(ds) {
+  return ds === 0 ? '<span class="dot ok" title="Good"></span>' : ds === 1 ? '<span class="dot warn" title="Imperfect"></span>' : '<span class="dot bad" title="Preliminary"></span>';
+}
+
+function romBadge(r) {
+  const good = r.rg, total = r.r0, bad = r.rb;
+  const missing = Math.max(0, total - good - bad);
+  if (!r.au) return `<span class="badge" title="未审计">ROM ?/${total}</span>`;
+  if (bad === 0 && missing === 0) return `<span class="badge ok" title="ROM 完整">ROM ${good}/${total}</span>`;
+  if (bad > 0) return `<span class="badge bad" title="CRC 不匹配 ${bad}">ROM ${good}/${total} ⚠${bad}</span>`;
+  return `<span class="badge warn" title="缺少 ${missing} 个">ROM ${good}/${total}</span>`;
+}
+
+function rowHtml(i, r) {
+  const loc = r.l || '';
+  const title = loc || r.d;
+  const sub = loc ? r.d : '';
+  const fav = S.favSet.has(r.n) ? '<span class="fav-star" title="收藏">★</span>' : '';
+  const ico = `<div class="row-ico"><img loading="lazy" src="/api/art/icon/${encodeURIComponent(r.n)}" onerror="this.parentNode.innerHTML='<span class=&quot;fallback&quot;>${esc((r.n || '?')[0])}</span>'"></div>`;
+  return `<div class="row ${S.selected === r.n ? 'sel' : ''} ${r.c ? 'cloned' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="top:${i * ROW_H}px">
+    ${ico}
+    <div class="row-main">
+      <div class="row-title"><span class="t">${esc(title)}</span><span class="sub">${esc(sub)}</span></div>
+      <div class="row-meta"><span class="rn">${esc(r.n)}</span><span>${esc(r.y || '----')}</span><span>${esc(r.m || '')}</span>${r.c ? `<span>克隆自 ${esc(r.c)}</span>` : ''}</div>
+    </div>
+    <div class="row-badges">
+      ${fav}
+      ${r.pc > 0 ? `<span class="badge" title="已游玩 ${r.pc} 次">已玩 ${r.pc}</span>` : ''}
+      ${r.rv && r.rt !== 0 ? `<span class="badge ${r.rt > 0 ? 'ok' : 'bad'}" title="好玩度 ${r.rt}（-10 ~ 10）">好玩度 ${r.rt}</span>` : ''}
+      ${driverDot(r.ds)}
+      ${romBadge(r)}
+      ${r.c0 > 0 ? `<span class="badge ${r.cg >= r.c0 ? 'ok' : 'warn'}" title="CHD">CHD ${r.cg}/${r.c0}</span>` : ''}
+      ${r.hs ? `<span class="badge accent" title="含采样音效">SMP</span>` : ''}
+      ${r.p > 0 ? `<span class="badge" title="玩家人数">${r.p}P</span>` : ''}
+    </div>
+  </div>`;
+}
+
+function gridCardHtml(i, r, width) {
+  const loc = r.l || '';
+  const title = loc || r.d;
+  const sub = loc ? r.d : (r.m || '');
+  const fav = S.favSet.has(r.n) ? '<span class="fav-star">★</span>' : '';
+  return `<div class="gcard ${S.selected === r.n ? 'sel' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="width:${width}px">
+    ${fav}
+    <div class="gcard-art">
+      <img loading="lazy" src="/api/art/title/${encodeURIComponent(r.n)}" onerror="this.onerror=null;this.src='/api/art/snap/${encodeURIComponent(r.n)}';this.onerror=function(){this.parentNode.innerHTML='<span class=&quot;fallback&quot;>${esc((r.n || '?')[0].toUpperCase())}</span>'}">
+      <span class="gplay">▶</span>
+    </div>
+    <div class="gcard-body">
+      <div class="gcard-title">${esc(title)}</div>
+      <div class="gcard-sub">${esc(sub)}</div>
+      <div class="gcard-meta">${driverDot(r.ds)}<span>${esc(r.y || '----')}</span><span style="flex:1"></span><span>${esc(r.n)}</span></div>
+    </div>
+  </div>`;
+}
+
+let rafPending = false;
+// incremental (keyed) virtual list state: rows/cards are created once and reused while scrolling,
+// so scrolling never rebuilds the visible window (no flicker, no image re-requests).
+let rowMap = new Map();   // list view: row index -> element
+let gridMap = new Map();  // grid view: block index -> row element
+let listMode = '';        // 'list' | 'grid'
+let listColsSig = '';     // grid columns/card-width signature
+let listTotal = -1;
+
+function resetRows() {
+  rowMap.clear(); gridMap.clear();
+  listMode = ''; listColsSig = ''; listTotal = -1;
+  lastRenderKey = '';
+}
+
+function htmlToEl(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}
+
+function renderVisible() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => { rafPending = false; doRenderVisible(); });
+}
+
+function doRenderVisible() {
+  const wrap = $('#list-wrap');
+  const items = $('#list-items');
+  if (S.total == null) return;
+  const gen = listGen;
+  if (S.total === 0) {
+    items.innerHTML = ''; rowMap.clear(); gridMap.clear(); listMode = ''; items.style.height = '0px';
+    updateResultInfo(); return;
+  }
+  if (listMode !== S.view || listTotal !== S.total) {
+    items.innerHTML = ''; rowMap.clear(); gridMap.clear();
+    listMode = S.view; listTotal = S.total; listColsSig = '';
+  }
+  const st = wrap.scrollTop;
+  const vh = wrap.clientHeight || 600;
+
+  if (S.view === 'list') {
+    if (items.className !== 'list-items') items.className = 'list-items';
+    const hpx = (S.total * ROW_H) + 'px';
+    if (items.style.height !== hpx) items.style.height = hpx;
+    const start = Math.max(0, Math.floor(st / ROW_H) - 2);
+    const end = Math.min(S.total, Math.ceil((st + vh) / ROW_H) + 4);
+    ensureChunks(start, Math.min(S.total, end + 120), gen); // prefetch a couple of screens ahead
+    for (const [i, el] of rowMap) { if (i < start || i >= end) { el.remove(); rowMap.delete(i); } }
+    for (let i = start; i < end; i++) {
+      const r = S.cache.get(i);
+      let el = rowMap.get(i);
+      if (el && el._skel && r) {
+        const n = htmlToEl(rowHtml(i, r));
+        el.replaceWith(n); rowMap.set(i, n); continue;
+      }
+      if (el) continue;
+      el = r ? htmlToEl(rowHtml(i, r)) : htmlToEl(`<div class="row skeleton" style="top:${i * ROW_H}px;opacity:.35"></div>`);
+      if (!r) el._skel = true;
+      items.appendChild(el);
+      rowMap.set(i, el);
+    }
+    syncSelection();
+  } else {
+    if (items.className !== 'grid-items') items.className = 'grid-items';
+    const w = wrap.clientWidth - 8;
+    const cols = Math.max(1, Math.floor((w + 12) / (218 + 12)));
+    const cardW = Math.floor((w - (cols - 1) * 12) / cols);
+    const blockH = 226;
+    const totalBlocks = Math.ceil(S.total / cols);
+    // virtual grid: the container spans every block so the scrollbar reflects the whole list,
+    // while only the blocks around the viewport exist in the DOM (absolutely positioned by top).
+    const ghpx = (totalBlocks * blockH + 12) + 'px';
+    if (items.style.height !== ghpx) items.style.height = ghpx;
+    const b0 = Math.max(0, Math.floor(st / blockH) - 1);
+    const b1 = Math.min(totalBlocks, Math.ceil((st + vh) / blockH) + 2);
+    ensureChunks(b0 * cols, Math.min(S.total, (b1 + 2) * cols), gen); // prefetch two blocks ahead
+    const colsSig = cols + '|' + cardW;
+    if (listColsSig !== colsSig) { items.innerHTML = ''; gridMap.clear(); listColsSig = colsSig; }
+    for (const [b, el] of gridMap) { if (b < b0 || b >= b1) { el.remove(); gridMap.delete(b); } }
+    let ref = null;
+    for (let b = b0; b < b1; b++) {
+      let sig = '';
+      for (let k = 0; k < cols; k++) {
+        const i = b * cols + k;
+        if (i >= S.total) break;
+        sig += S.cache.has(i) ? '1' : '0';
+      }
+      let el = gridMap.get(b);
+      if (!el || el._sig !== sig) {
+        let html = `<div class="grow" style="top:${b * blockH}px">`;
+        for (let k = 0; k < cols; k++) {
+          const i = b * cols + k;
+          if (i >= S.total) break;
+          const r = S.cache.get(i);
+          html += r ? gridCardHtml(i, r, cardW) : `<div class="gcard skeleton" style="width:${cardW}px;height:214px;opacity:.35"></div>`;
+        }
+        html += `</div>`;
+        const n = htmlToEl(html);
+        n._sig = sig;
+        if (el) { el.replaceWith(n); gridMap.set(b, n); el = n; } else { el = n; gridMap.set(b, el); }
+      }
+      const want = ref ? ref.nextElementSibling : items.firstElementChild;
+      if (el !== want) items.insertBefore(el, want);
+      ref = el;
+    }
+    syncSelection();
+  }
+}
+
+$('#list-wrap').addEventListener('scroll', () => renderVisible(), { passive: true });
+window.addEventListener('resize', () => renderVisible());
+
+$('#list-wrap').addEventListener('click', (e) => {
+  const el = e.target.closest('.row,.gcard');
+  if (!el) return;
+  const name = el.dataset.name;
+  if (e.target.closest('.gplay')) { runMachine(name); return; }
+  selectMachine(name);
+});
+$('#list-wrap').addEventListener('dblclick', (e) => {
+  const el = e.target.closest('.row,.gcard');
+  if (!el) return;
+  runMachine(el.dataset.name);
+});
+
+/* ---------------- selection / detail ---------------- */
+let selectSeq = 0;
+async function selectMachine(name) {
+  if (!name) return;
+  S.selected = name;
+  S.detail = null;
+  S.infoTexts = null;
+  S.artKinds = null;
+  S.detailTab = 'art';
+  const seq = ++selectSeq;
+  syncSelection();
+  $('#detail-empty').classList.add('hidden');
+  $('#detail-inner').classList.remove('hidden');
+  $('#detail-inner').innerHTML = `<div style="padding:30px;display:flex;flex-direction:column;gap:12px"><div class="skeleton" style="height:150px"></div><div class="skeleton" style="height:24px;width:70%"></div><div class="skeleton" style="height:16px;width:45%"></div><div class="skeleton" style="height:90px"></div></div>`;
+  try {
+    const [d, info, art] = await Promise.all([
+      api('/api/game/' + encodeURIComponent(name)),
+      api('/api/game/' + encodeURIComponent(name) + '/info').catch(() => ({})),
+      api('/api/game/' + encodeURIComponent(name) + '/art').catch(() => ({ kinds: [] })),
+    ]);
+    if (seq !== selectSeq) return;
+    S.detail = d;
+    S.infoTexts = info || {};
+    S.artKinds = art.kinds || [];
+    renderDetail();
+  } catch (e) {
+    if (seq !== selectSeq) return;
+    $('#detail-inner').innerHTML = `<div style="padding:24px;color:var(--txt-2)">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+const DRIVER_NAMES = ['Good', 'Imperfect', 'Preliminary'];
+const MTYPE_NAMES = ['街机', '家用机', '系统', '设备'];
+
+function statusChip(ds) {
+  if (ds === 0) return '<span class="meta-chip ok">● Good</span>';
+  if (ds === 1) return '<span class="meta-chip warn">● Imperfect</span>';
+  return '<span class="meta-chip bad">● Preliminary</span>';
+}
+
+function renderDetail() {
+  const d = S.detail;
+  if (!d) return;
+  const a = d.audit || {};
+  const loc = d.localized || '';
+  const title = loc || d.description || d.name;
+  const sub = loc ? (d.description || '') : '';
+  const fav = d.favorite ? 'on' : '';
+  const romsOk = a.audited && a.roms_bad === 0 && (a.roms_good === a.roms_total);
+  const romCls = !a.audited ? '' : (romsOk ? 'ok' : (a.roms_bad > 0 ? 'bad' : 'warn'));
+  const disp = (d.displays && d.displays[0]) || null;
+
+  let html = `
+  <div class="d-hero">
+    <img src="/api/art/title/${encodeURIComponent(d.name)}" onerror="this.onerror=null;this.src='/api/art/snap/${encodeURIComponent(d.name)}';this.onerror=function(){this.style.display='none'}">
+    <div class="d-scrim"></div>
+    <button class="d-fav ${fav}" id="d-fav" title="收藏 / 取消收藏">★</button>
+    <button class="d-close" id="d-close" title="关闭">×</button>
+  </div>
+  <div class="d-head">
+    <div class="d-title">${esc(title)}</div>
+    ${sub ? `<div class="d-sub">${esc(sub)}</div>` : ''}
+    <div class="d-meta">
+      ${statusChip(d.drv_status)}
+      <span class="meta-chip"><b>${esc(d.year || '----')}</b></span>
+      <span class="meta-chip">${esc(d.manufacturer || '未知厂商')}</span>
+      <span class="meta-chip accent">${MTYPE_NAMES[d.mtype] ?? '—'}</span>
+      ${a.available ? '<span class="meta-chip ok">✓ 可运行</span>' : '<span class="meta-chip bad">✕ ROM 不完整</span>'}
+      ${d.savestate >= 1 ? '<span class="meta-chip">存档 ✓</span>' : ''}
+    </div>
+  </div>
+  <div class="d-actions">
+    <button class="btn primary" id="d-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>${L('开始游戏', 'Play')}</button>
+    <button class="btn ghost icon-only" id="d-adv" title="高级启动（存档/录像/参数）">⚙</button>
+    <button class="btn ghost icon-only" id="d-ips" title="IPS 补丁">✦</button>
+    <button class="btn ghost icon-only" id="d-export-one" title="导出此机台信息">⤓</button>
+  </div>
+  <div class="d-tabs">
+    ${tabBtn('art', '图集')}${tabBtn('overview', '概览')}${tabBtn('info', '资料')}${tabBtn('roms', 'ROM')}${tabBtn('details', '详情')}
+  </div>
+  <div class="d-body" id="d-body"></div>`;
+
+  $('#detail-inner').innerHTML = html;
+  $('#d-close').addEventListener('click', () => { S.selected = null; $('#detail-empty').classList.remove('hidden'); $('#detail-inner').classList.add('hidden'); syncSelection(); });
+  $('#d-fav').addEventListener('click', toggleFavorite);
+  $('#d-play').addEventListener('click', () => runMachine(d.name));
+  $('#d-adv').addEventListener('click', () => openRunAdvance(d.name));
+  $('#d-ips').addEventListener('click', () => openIps(d.name));
+  $('#d-export-one').addEventListener('click', () => openExport(d.name));
+  $$('.d-tab', $('#detail-inner')).forEach((b) => b.addEventListener('click', () => { S.detailTab = b.dataset.tab; $$('.d-tab', $('#detail-inner')).forEach((x) => x.classList.toggle('active', x === b)); renderDetailBody(); }));
+  renderDetailBody();
+}
+
+function tabBtn(id, label) {
+  return `<button class="d-tab ${S.detailTab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`;
+}
+
+function renderDetailBody() {
+  const d = S.detail;
+  const body = $('#d-body');
+  if (!d || !body) return;
+  const a = d.audit || {};
+  const tab = S.detailTab;
+  if (tab === 'overview') {
+    const disp = (d.displays && d.displays[0]) || null;
+    const info = S.infoTexts || {};
+    const history = info.history || '';
+    const mi = info.mameinfo || '';
+    let html = `<div class="tiles">
+      <div class="tile ${a.available ? 'ok' : 'bad'}"><div class="k">ROM 状态</div><div class="v">${a.roms_good}/${a.roms_total} <small>${a.roms_bad ? '· 坏 ' + a.roms_bad : ''}${a.audited ? '' : '· 未审计'}</small></div></div>
+      <div class="tile ${a.chds_total ? (a.chds_good >= a.chds_total ? 'ok' : 'warn') : ''}"><div class="k">CHD 硬盘</div><div class="v">${a.chds_total ? `${a.chds_good}/${a.chds_total}` : '—'} <small>${a.chds_total ? '' : '无'}</small></div></div>
+      <div class="tile"><div class="k">玩家 / 声道</div><div class="v">${d.players || '—'}P <small>· ${d.channels || 0} ch</small></div></div>
+      <div class="tile"><div class="k">显示</div><div class="v">${disp ? `${disp.width}×${disp.height}` : '—'} <small>${disp && disp.refresh ? '@ ' + Number(disp.refresh).toFixed(2) + 'Hz' : ''}</small></div></div>
+      <div class="tile ${d.drv_status === 0 ? 'ok' : d.drv_status === 1 ? 'warn' : 'bad'}"><div class="k">驱动状态</div><div class="v">${DRIVER_NAMES[d.drv_status] ?? '—'}</div></div>
+      <div class="tile"><div class="k">采样音效</div><div class="v">${d.has_sample ? (a.samples_ok ? '✓ 已就绪' : '✕ 缺失') : '—'}</div></div>
+    </div>`;
+    if (d.features && d.features.length) {
+      html += `<div class="sec-title">特性</div><div class="tag-list">${d.features.map((f) => `<span class="tag">${esc(f[0])}: ${esc(f[1])}</span>`).join('')}</div>`;
+    }
+    if (d.softwarelists && d.softwarelists.length) {
+      html += `<div class="sec-title">软件列表</div><div class="tag-list">${d.softwarelists.map((s) => `<span class="tag">${esc(s.name)}${s.status ? ' · ' + esc(s.status) : ''}</span>`).join('')}</div>`;
+    }
+    if (history) {
+      html += `<div class="sec-title">游戏历史 (Arcade History)</div><div class="info-text" id="ov-history" style="max-height:260px;overflow:auto">${esc(history.slice(0, 4000))}${history.length > 4000 ? '\n…' : ''}</div>`;
+      if (history.length > 4000) html += `<button class="btn ghost" id="ov-more" style="margin-top:8px;height:30px;font-size:12px">展开全部</button>`;
+    } else if (mi) {
+      html += `<div class="sec-title">MAME 信息</div><div class="info-text" style="max-height:260px;overflow:auto">${esc(mi.slice(0, 4000))}</div>`;
+    }
+    if (d.cloneof) html += `<div class="sec-title">克隆关系</div><div class="kv"><div class="k">原版</div><div class="v"><a href="#" data-goto="${esc(d.cloneof)}">${esc(d.cloneof)}</a></div>${d.romof ? `<div class="k">ROM 来源</div><div class="v">${esc(d.romof)}</div>` : ''}${d.sampleof ? `<div class="k">采样来源</div><div class="v">${esc(d.sampleof)}</div>` : ''}</div>`;
+    body.innerHTML = html;
+    const more = $('#ov-more', body);
+    if (more) more.addEventListener('click', () => { $('#ov-history', body).textContent = history; more.remove(); });
+    body.querySelectorAll('[data-goto]').forEach((x) => x.addEventListener('click', (e) => { e.preventDefault(); selectMachine(x.dataset.goto); }));
+    return;
+  }
+
+  if (tab === 'info') {
+    const info = S.infoTexts || {};
+    const order = [['history', '游戏历史 History'], ['mameinfo', 'MAME 信息 MAMEINFO'], ['command', '出招表 Command'], ['gameinit', '初始化设置 GameInit'], ['story', '故事 Story'], ['sysinfo', '系统信息 Sysinfo'], ['scores', '高分榜 MARP Scores']];
+    let html = '';
+    let any = false;
+    for (const [k, label] of order) {
+      const t = info[k];
+      if (!t) continue;
+      any = true;
+      html += `<details class="info-block" ${!document.querySelector('details[data-auto]') ? 'open data-auto="1"' : ''}><summary>${label}</summary><div class="info-text">${esc(t)}</div></details>`;
+    }
+    if (!any) html = `<div class="muted">暂无该机台的资料文本（history.xml / mameinfo.dat / command.dat 等未收录）。</div>`;
+    body.innerHTML = html;
+    return;
+  }
+
+  if (tab === 'roms') {
+    const roms = d.roms || [];
+    const disks = d.disks || [];
+    const samples = d.samples || [];
+    let html = `<div class="sec-title">ROM (${roms.length})</div>`;
+    if (roms.length) {
+      html += `<table class="rom-table"><thead><tr><th>文件</th><th class="r">大小</th><th>CRC</th><th>状态</th><th>区域</th></tr></thead><tbody>`;
+      for (const r of roms) {
+        const st = r.status === 0 ? '<span class="st-good">good</span>' : r.status === 1 ? '<span class="st-bad">baddump</span>' : '<span class="st-nodump">nodump</span>';
+        html += `<tr><td>${esc(r.name)}${r.merge ? ` <span style="color:var(--txt-3)">← ${esc(r.merge)}</span>` : ''}${r.optional ? ' <span style="color:var(--txt-3)">(可选)</span>' : ''}</td><td class="r">${fmtSize(r.size)}</td><td>${esc((r.crc || 0).toString(16).padStart(8, '0'))}</td><td>${st}</td><td>${esc(r.region || '')}</td></tr>`;
+      }
+      html += `</tbody></table>`;
+    } else html += `<div class="muted">无机台 ROM（可能为设备或软件列表机台）。</div>`;
+    if (disks.length) {
+      html += `<div class="sec-title">硬盘 CHD (${disks.length})</div><table class="rom-table"><thead><tr><th>名称</th><th>状态</th><th>区域</th></tr></thead><tbody>`;
+      for (const k of disks) html += `<tr><td>${esc(k.name)}</td><td>${k.status === 0 ? 'good' : k.status === 1 ? 'baddump' : 'nodump'}</td><td>${esc(k.region || '')}</td></tr>`;
+      html += `</tbody></table>`;
+    }
+    if (samples.length) {
+      html += `<div class="sec-title">采样音效 (${samples.length})</div><div class="tag-list">${samples.map((s) => `<span class="tag">${esc(s)}</span>`).join('')}</div>`;
+    }
+    body.innerHTML = html;
+    return;
+  }
+
+  if (tab === 'art') {
+    const kinds = S.artKinds || [];
+    if (!kinds.length) { body.innerHTML = `<div class="muted">该机台暂无图片资源（snap / title / flyer / cabinet 等目录或 zip 中未找到）。</div>`; return; }
+    const KIND_LABEL = { snap: '游戏截图 Snap', title: '标题画面 Title', flyer: '宣传单 Flyer', cabinet: '街机框体 Cabinet', marquee: '灯箱 Marquee', cpanel: '控制面板 CPanel', pcb: '电路板 PCB', cover: '封面 Cover', end: '结局 End', boss: 'Boss', logo: 'Logo', score: '高分 Score', versus: '对战 Versus', gameover: 'GameOver', select: '选人 Select', artpreview: '艺术预览 Artwork', howto: '操作说明 HowTo', icon: '图标 Icon' };
+    let html = '<div class="art-grid">';
+    for (const k of kinds) {
+      const n = Math.min(k.count || 1, 4);
+      for (let i = 0; i < n; i++) {
+        const url = `/api/art/${k.kind}/${encodeURIComponent(d.name)}/${i}`;
+        html += `<div class="art-thumb" data-full="${url}"><img loading="lazy" src="${url}"><span>${esc(KIND_LABEL[k.kind] || k.kind)}${n > 1 ? ' #' + (i + 1) : ''}</span></div>`;
+      }
+    }
+    html += '</div>';
+    body.innerHTML = html;
+    body.querySelectorAll('.art-thumb').forEach((t) => t.addEventListener('click', () => openLightbox(t.dataset.full)));
+    return;
+  }
+
+  if (tab === 'details') {
+    const chips = (d.chips || []).map((c) => `<span class="tag">${c.kind === 0 ? 'CPU' : 'Audio'}: ${esc(c.name)}${c.clock ? ' @ ' + (c.clock / 1e6).toFixed(4) + ' MHz' : ''}</span>`).join('');
+    const ctrls = (d.controls || []).map((c) => `<span class="tag">P${c.player} ${esc(c.ctype)}${c.buttons ? ' ×' + c.buttons : ''}</span>`).join('');
+    const disps = (d.displays || []).map((x) => `<span class="tag">${esc(x.dtype)} ${x.width}×${x.height} @${Number(x.refresh || 0).toFixed(2)}Hz rot ${x.rotate}</span>`).join('');
+    const devs = (d.devices || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
+    const slots = (d.slots || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
+    const html = `<div class="kv">
+      <div class="k">ROM 名</div><div class="v mono">${esc(d.name)}</div>
+      <div class="k">英文名</div><div class="v">${esc(d.description || '')}</div>
+      <div class="k">中文名</div><div class="v">${esc(d.localized || '—')}</div>
+      <div class="k">年份</div><div class="v">${esc(d.year || '—')}</div>
+      <div class="k">厂商</div><div class="v">${esc(d.manufacturer || '—')}</div>
+      <div class="k">驱动源文件</div><div class="v mono">${esc(d.sourcefile || '—')}</div>
+      <div class="k">原版</div><div class="v mono">${esc(d.cloneof || '—')}</div>
+      <div class="k">ROM 来源</div><div class="v mono">${esc(d.romof || '—')}</div>
+      <div class="k">采样来源</div><div class="v mono">${esc(d.sampleof || '—')}</div>
+      <div class="k">标记</div><div class="v">${d.isbios ? 'BIOS ' : ''}${d.isdevice ? 'Device ' : ''}${d.ismechanical ? 'Mechanical ' : ''}${d.runnable ? 'Runnable' : 'UnRunnable'}</div>
+      <div class="k">控制</div><div class="v"><div class="tag-list">${ctrls || '—'}</div></div>
+      <div class="k">显示</div><div class="v"><div class="tag-list">${disps || '—'}</div></div>
+      <div class="k">芯片</div><div class="v"><div class="tag-list">${chips || '—'}</div></div>
+      <div class="k">设备</div><div class="v"><div class="tag-list">${devs || '—'}</div></div>
+      <div class="k">插槽</div><div class="v"><div class="tag-list">${slots || '—'}</div></div>
+    </div>`;
+    body.innerHTML = html;
+    return;
+  }
+}
+
+async function toggleFavorite() {
+  const d = S.detail;
+  if (!d) return;
+  const add = !d.favorite;
+  try {
+    await api('/api/favorite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: d.name, add }) });
+    d.favorite = add;
+    if (add) S.favSet.add(d.name); else S.favSet.delete(d.name);
+    const btn = $('#d-fav');
+    if (btn) btn.classList.toggle('on', add);
+    toast(add ? '已加入收藏' : '已取消收藏', d.name, 'ok');
+    syncFavStar(d.name);
+    loadFolders();
+    renderVisible();
+  } catch (e) { toast('收藏失败', e.message, 'err'); }
+}
+
+/* ---------------- lightbox ---------------- */
+function openLightbox(url) {
+  $('#lightbox-img').src = url;
+  $('#lightbox').classList.remove('hidden');
+}
+$('#lightbox-close').addEventListener('click', () => $('#lightbox').classList.add('hidden'));
+$('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') $('#lightbox').classList.add('hidden'); });
+
+/* ---------------- run ---------------- */
+async function runMachine(name, opts = {}) {
+  try {
+    const r = await api('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, opts }) });
+    toast('已启动 ' + name, (r.args || []).join(' '), 'ok');
+    pollState();
+  } catch (e) {
+    toast('启动失败', e.message, 'err');
+  }
+}
+
+$('#btn-stop').addEventListener('click', async () => {
+  try { await api('/api/stop', { method: 'POST' }); toast('已请求停止', '', 'ok'); } catch (e) { toast('停止失败', e.message, 'err'); }
+});
+
+function openRunAdvance(name) {
+  const rd = (S.cfg && S.cfg.run_defaults) || {};
+  const row = (id, label, type = 'text', val = '') => `<div class="form-row"><div class="fl">${label}</div><input id="${id}" type="${type}" value="${esc(val)}"></div>`;
+  const sw = (id, label, on) => `<div class="form-row"><div class="fl">${label}</div><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><i></i></label></div>`;
+  const html = `
+  <div class="modal-head"><h3>高级启动 · <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-body">
+    ${row('ra-state', '存档状态 -state', 'text', rd.state || '')}
+    ${sw('ra-autosave', '自动存档 -autosave', rd.autosave)}
+    ${sw('ra-record', '录制输入 -record', rd.record)}
+    ${sw('ra-playback', '回放输入 -playback', rd.playback)}
+    ${row('ra-input', '输入目录 -input_directory', 'text', rd.input_dir || '')}
+    ${row('ra-snap', '截图目录 -snapshot_directory', 'text', rd.snapshot_dir || '')}
+    ${row('ra-nvram', 'NVRAM 目录 -nvram_directory', 'text', rd.nvram_dir || '')}
+    ${sw('ra-mng', '录制 MNG -mngwrite', rd.mngwrite)}
+    ${sw('ra-avi', '录制 AVI -aviwrite', rd.aviwrite)}
+    ${sw('ra-wav', '录制 WAV -wavwrite', rd.wavwrite)}
+    ${row('ra-software', '软件列表项（可选，如 nes 的卡带名）', 'text', '')}
+    ${row('ra-extra', '附加参数', 'text', rd.extra || '')}
+  </div>
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">取消</button><button class="btn primary" id="ra-go">启动</button></div>`;
+  const m = openModal(html);
+  m.querySelector('#ra-go').addEventListener('click', () => {
+    const opts = {
+      state: m.querySelector('#ra-state').value.trim() || null,
+      autosave: m.querySelector('#ra-autosave').checked,
+      record: m.querySelector('#ra-record').checked,
+      playback: m.querySelector('#ra-playback').checked,
+      input_dir: m.querySelector('#ra-input').value.trim() || null,
+      snapshot_dir: m.querySelector('#ra-snap').value.trim() || null,
+      nvram_dir: m.querySelector('#ra-nvram').value.trim() || null,
+      mngwrite: m.querySelector('#ra-mng').checked,
+      aviwrite: m.querySelector('#ra-avi').checked,
+      wavwrite: m.querySelector('#ra-wav').checked,
+      software: m.querySelector('#ra-software').value.trim() || null,
+      extra: m.querySelector('#ra-extra').value.trim() || null,
+    };
+    closeModal();
+    runMachine(name, opts);
+  });
+}
+
+/* ---------------- IPS ---------------- */
+async function openIps(name) {
+  let data = { patches: [] };
+  try { data = await api('/api/ips/' + encodeURIComponent(name)); } catch {}
+  const patches = data.patches || [];
+  const list = patches.length
+    ? patches.map((p) => `<div class="form-row"><div class="fl">${esc(p.title || p.file)}<small>${esc(p.file)}${p.crc ? ' · crc ' + esc(p.crc) : ''}</small></div></div>`).join('')
+    : `<div class="muted">在 <span class="mono">ips/${esc(name)}/*.ips</span> 或 <span class="mono">ips/${esc(name)}.dat</span> 中没有找到补丁文件。</div>`;
+  const html = `
+  <div class="modal-head"><h3>IPS 补丁 · <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-body">${list}
+    <div class="muted" style="margin-top:10px">应用补丁会生成 <span class="mono">ipscache/roms/${esc(name)}.zip</span>，下次启动该游戏时自动以补丁版 ROM 运行（<span class="mono">-rompath</span> 前置）。</div>
+  </div>
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">关闭</button><button class="btn primary" id="ips-apply" ${patches.length ? '' : 'disabled'}>应用补丁</button></div>`;
+  const m = openModal(html);
+  m.querySelector('#ips-apply').addEventListener('click', async () => {
+    const btn = m.querySelector('#ips-apply');
+    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 应用中…';
+    try {
+      const r = await api('/api/ips/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+      toast('IPS 补丁已应用', `应用 ${r.applied} 个补丁，写入 ${r.written} 个 ROM → ${r.zip}`, 'ok');
+      closeModal();
+    } catch (e) { toast('应用失败', e.message, 'err'); btn.disabled = false; btn.textContent = '应用补丁'; }
+  });
+}
+
+/* ---------------- export ---------------- */
+function openExport(name) {
+  const html = `
+  <div class="modal-head"><h3>导出列表${name ? ' · ' + esc(name) : ''}</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-body">
+    <div class="form-row"><div class="fl">导出格式<small>当前文件夹 + 搜索 + 筛选条件</small></div>
+      <select id="ex-fmt"><option value="lst">纯 ROM 名列表 (.lst)</option><option value="loc">ROM 名 + 中文名 (.lst)</option><option value="dat">ClrMamePro XML (.dat)</option></select></div>
+    <div class="muted" style="margin-top:8px">${name ? '单个机台导出将使用其 ROM 名。' : '将导出当前筛选结果（最多 200000 条）。'}</div>
+  </div>
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">取消</button><button class="btn primary" id="ex-go">下载</button></div>`;
+  const m = openModal(html);
+  m.querySelector('#ex-go').addEventListener('click', () => {
+    const fmt = m.querySelector('#ex-fmt').value;
+    let url;
+    if (name) {
+      url = `/api/export?name=${encodeURIComponent(name)}&asc=${fmt}`;
+    } else {
+      const p = new URLSearchParams();
+      p.set('folder', S.folder);
+      if (S.q.trim()) p.set('q', S.q.trim());
+      p.set('mt', S.filters.mt); p.set('rt', S.filters.rt); p.set('ds', S.filters.ds); p.set('ct', S.filters.ct);
+      p.set('me', S.filters.me); p.set('st', S.filters.st); p.set('chd', S.filters.chd);
+      p.set('asc', fmt);
+      url = '/api/export?' + p.toString();
+    }
+    const a = document.createElement('a');
+    a.href = url; a.download = '';
+    document.body.appendChild(a); a.click(); a.remove();
+    closeModal();
+  });
+}
+
+/* ---------------- settings ---------------- */
+$('#btn-settings').addEventListener('click', () => openSettings());
+async function openSettings(tab = 'general') {
+  const cfg = S.cfg || {};
+  const html = `
+  <div class="modal-head"><h3>设置</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-tabs">
+    <button class="modal-tab" data-st="general">常规</button>
+    <button class="modal-tab" data-st="paths">路径</button>
+    <button class="modal-tab" data-st="ini">MAME 选项</button>
+    <button class="modal-tab" data-st="appearance">外观</button>
+  </div>
+  <div class="modal-body" id="set-body"></div>
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">关闭</button><button class="btn primary" id="set-save">保存设置</button></div>`;
+  const m = openModal(html, { wide: true, cls: 'set-modal', onClose: () => { if (S.cfg) applyTheme(S.cfg.theme || 'aurora'); clearIniDraft(); } });
+  let curTab = tab;
+  const body = m.querySelector('#set-body');
+  // edits live in a draft so switching tabs never drops unsaved changes
+  const draft = JSON.parse(JSON.stringify(cfg));
+  const harvest = () => {
+    const g = (id) => body.querySelector(id);
+    if (g('#st-lang')) draft.lang = g('#st-lang').value;
+    if (g('#st-view')) draft.view = g('#st-view').value;
+    if (g('#st-hide')) draft.hide_console = g('#st-hide').checked;
+    if (g('#st-audit')) draft.auto_audit = g('#st-audit').checked;
+    if (g('#st-extra')) draft.extra_args = g('#st-extra').value;
+    if (g('#st-theme')) draft.theme = g('#st-theme').value;
+    if (g('#st-iconsize')) draft.icon_size = Number(g('#st-iconsize').value) || 36;
+    if (g('#st-mamedir')) draft.mame_dir = g('#st-mamedir').value.trim();
+    if (g('#st-mameexe')) draft.mame_exe = g('#st-mameexe').value.trim() || 'mame.exe';
+  };
+  const renderTab = async () => {
+    m.querySelectorAll('.modal-tab').forEach((b) => b.classList.toggle('active', b.dataset.st === curTab));
+    m.querySelector('#set-save').textContent = curTab === 'ini' ? '保存到 mame.ini' : '保存设置';
+    if (curTab === 'general') {
+      body.innerHTML = `
+      <div class="form-row"><div class="fl">界面语言<small>文件夹分类名称切换</small></div><select id="st-lang"><option value="zh">简体中文</option><option value="en">English</option></select></div>
+      <div class="form-row"><div class="fl">默认视图</div><select id="st-view"><option value="list">列表</option><option value="grid">封面网格</option></select></div>
+      <div class="form-row"><div class="fl">隐藏 MAME 控制台窗口</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
+      <div class="form-row"><div class="fl">启动后自动审计 ROM<small>扫描 rompath 下 zip 并校验 CRC</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
+      <div class="form-row"><div class="fl">MAME 附加参数<small>每次启动都会附加，如 -skip_gameinfo -nothrottle</small></div><input id="st-extra" type="text" value="${esc(draft.extra_args || '')}"></div>`;
+      body.querySelector('#st-lang').value = draft.lang || 'zh';
+      body.querySelector('#st-view').value = draft.view || 'list';
+      body.querySelector('#st-hide').checked = draft.hide_console !== false;
+      body.querySelector('#st-audit').checked = draft.auto_audit !== false;
+    } else if (curTab === 'paths') {
+      body.innerHTML = `
+      <div class="form-row"><div class="fl">MAME 目录<small>包含 mame.exe / mame.ini / roms / dats 的目录</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="浏览文件夹…">浏览</button></div></div>
+      <div class="form-row"><div class="fl">MAME 可执行文件<small>相对 MAME 目录或绝对路径</small></div><input id="st-mameexe" type="text" value="${esc(draft.mame_exe || 'mame.exe')}"></div>
+      <div class="form-row"><div class="fl">本机状态<small>${esc(S.info ? `MAME ${S.info.build || '?'} · ${fmtNum(S.info.machine_count)} 台 · 审计 ${S.info.audit_at ? new Date(S.info.audit_at * 1000).toLocaleString() : '未审计'}` : '')}</small></div><div></div></div>
+      <div class="muted" style="margin-top:8px">数据文件：SQLite 位于 <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>。修改 MAME 目录后保存会重建机台索引与审计。</div>`;
+      body.querySelector('#st-mamedir-browse').addEventListener('click', () => openDirPicker(body.querySelector('#st-mamedir')));
+    } else if (curTab === 'appearance') {
+      body.innerHTML = `
+      <div class="form-row"><div class="fl">主题</div><select id="st-theme"><option value="aurora">极光 Aurora（默认）</option><option value="ember">熔岩 Ember</option><option value="matrix">矩阵 Matrix</option></select></div>
+      <div class="form-row"><div class="fl">图标大小（列表）</div><input id="st-iconsize" type="number" min="24" max="64" value="${draft.icon_size || 36}"></div>
+      <div class="muted" style="margin-top:8px">主题会立即应用到界面。</div>`;
+      body.querySelector('#st-theme').value = draft.theme || 'aurora';
+      body.querySelector('#st-theme').addEventListener('change', (e) => applyTheme(e.target.value));
+    } else if (curTab === 'ini') {
+      closeCSelect();
+      await renderIniTab(body);
+    }
+    enhanceControls(body);
+  };
+  m.querySelectorAll('.modal-tab').forEach((b) => b.addEventListener('click', () => { harvest(); curTab = b.dataset.st; renderTab(); }));
+  await renderTab();
+
+  m.querySelector('#set-save').addEventListener('click', async () => {
+    if (curTab === 'ini') {
+      if (body._iniSave) await body._iniSave();
+      return;
+    }
+    harvest();
+    const next = draft;
+    try {
+      const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
+      if (r.ok) {
+        toast('设置已保存', '', 'ok');
+        closeModal();
+        await pollState();
+        applyTheme(next.theme || 'aurora');
+        await loadFolders();
+        reloadList();
+      }
+    } catch (e) { toast('保存失败', e.message, 'err'); }
+  });
+}
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  const themes = {
+    aurora: ['#22d3ee', '#818cf8', '#e879f9'],
+    ember: ['#fb923c', '#f43f5e', '#f59e0b'],
+    matrix: ['#34d399', '#22d3ee', '#a3e635'],
+  };
+  const c = themes[theme] || themes.aurora;
+  root.style.setProperty('--accent', c[0]);
+  root.style.setProperty('--accent-2', c[1]);
+  root.style.setProperty('--accent-3', c[2]);
+  root.style.setProperty('--grad', `linear-gradient(135deg, ${c[0]} 0%, ${c[1]} 48%, ${c[2]} 100%)`);
+  root.style.setProperty('--grad-soft', `linear-gradient(135deg, ${hexA(c[0], .18)}, ${hexA(c[1], .18)} 50%, ${hexA(c[2], .18)})`);
+}
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/* ---------------- hero ---------------- */
+async function loadHero() {
+  if (S.q.trim()) { $('#hero').classList.add('hidden'); return; }
+  $('#hero').classList.remove('hidden');
+  try {
+    // Prefer a playable machine with full ROMs when browsing the whole library, so the hero has art.
+    const rf = (S.folder === 'all' || S.folder === 'available') ? 'available' : S.folder;
+    let r = await api('/api/random?folder=' + encodeURIComponent(rf));
+    if (!r.name && rf !== S.folder) r = await api('/api/random?folder=' + encodeURIComponent(S.folder));
+    const name = r.name;
+    if (!name) { $('#hero-title').textContent = '暂无游戏'; return; }
+    S.heroName = name;
+    showHeroRating(r.score ?? 5);
+    const d = await api('/api/game/' + encodeURIComponent(name));
+    S.hero = d;
+    const loc = d.localized || '';
+    $('#hero-title').textContent = loc || d.description || d.name;
+    $('#hero-sub').textContent = loc ? (d.description || '') : '';
+    $('#hero-meta').innerHTML = [
+      `<span class="meta-chip accent mono">${esc(d.name)}</span>`,
+      `<span class="meta-chip"><b>${esc(d.year || '----')}</b></span>`,
+      `<span class="meta-chip">${esc(d.manufacturer || '未知厂商')}</span>`,
+      d.audit && d.audit.available ? '<span class="meta-chip ok">✓ 可运行</span>' : '<span class="meta-chip bad">✕ ROM 不完整</span>',
+      d.players ? `<span class="meta-chip">${d.players}P</span>` : '',
+      d.drv_status === 0 ? '<span class="meta-chip ok">Good</span>' : d.drv_status === 1 ? '<span class="meta-chip warn">Imperfect</span>' : '<span class="meta-chip bad">Preliminary</span>',
+    ].filter(Boolean).join('');
+    const artUrl = `/api/art/title/${encodeURIComponent(name)}`;
+    const artEl = $('#hero-art');
+    const probe = new Image();
+    probe.onload = () => { if (S.heroName === name) artEl.style.backgroundImage = `url("${artUrl}")`; };
+    probe.onerror = () => {
+      const snap = new Image();
+      snap.onload = () => { if (S.heroName === name) artEl.style.backgroundImage = `url("/api/art/snap/${encodeURIComponent(name)}")`; };
+      snap.onerror = () => { artEl.style.backgroundImage = ''; };
+      snap.src = `/api/art/snap/${encodeURIComponent(name)}`;
+    };
+    probe.src = artUrl;
+    const st = S.info || {};
+    const favCount = S.folders.find((f) => f.id === 'favorite')?.count || 0;
+    const availCount = S.folders.find((f) => f.id === 'available')?.count || 0;
+    $('#hero-stats').innerHTML = `
+      <div class="stat-tile hot"><span>机台总数</span><b>${fmtNum(st.machine_count)}</b></div>
+      <div class="stat-tile"><span>可运行</span><b>${fmtNum(availCount)}</b></div>
+      <div class="stat-tile"><span>收藏</span><b>${fmtNum(favCount)}</b></div>
+      <div class="stat-tile"><span>上次运行</span><b style="font-size:12px">${esc((st.config && st.config.last_machine) || '—')}</b></div>`;
+  } catch (e) { /* ignore */ }
+}
+$('#hero-play').addEventListener('click', () => { if (S.heroName) runMachine(S.heroName); });
+$('#hero-detail').addEventListener('click', () => { if (S.heroName) selectMachine(S.heroName); });
+$('#hero-shuffle').addEventListener('click', () => loadHero());
+function showHeroRating(score) {
+  const el = $('#rate-score');
+  el.textContent = score;
+  el.classList.toggle('hi', score > 0);
+  el.classList.toggle('lo', score < 0);
+  $('#rate-down').disabled = score <= -10;
+  $('#rate-up').disabled = score >= 10;
+}
+async function rateHero(delta) {
+  if (!S.heroName) return;
+  try {
+    const r = await api('/api/random/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: S.heroName, delta }) });
+    if (r.ok) {
+      showHeroRating(r.score);
+      toast(`好玩度 ${r.score}`, r.score > 0 ? '越高，随机精选越容易抽到它' : r.score < 0 ? '越低，随机到的概率越低' : '默认（0）', 'ok');
+    }
+  } catch (e) { toast('调整失败', e.message, 'err'); }
+}
+$('#rate-down').addEventListener('click', () => rateHero(-1));
+$('#rate-up').addEventListener('click', () => rateHero(1));
+
+// behave like a native app window: no browser right-click menu (inputs keep it for copy/paste)
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target;
+  if (t && t.closest && t.closest('input, textarea, [contenteditable="true"]')) return;
+  e.preventDefault();
+});
+
+/* ---------------- top bar events ---------------- */
+$('#search').addEventListener('input', debounce(onSearchInput, 200));
+function onSearchInput() {
+  const v = $('#search').value;
+  S.q = v;
+  $('.search-wrap').classList.toggle('has-text', !!v);
+  renderFilterChips();
+  reloadList();
+  if (v.trim()) $('#hero').classList.add('hidden'); else loadHero();
+}
+$('#search-clear').addEventListener('click', () => { $('#search').value = ''; onSearchInput(); $('#search').focus(); });
+document.addEventListener('keydown', (e) => {
+  const tag = (document.activeElement && document.activeElement.tagName) || '';
+  if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && !$('#modal-root').lastElementChild) {
+    e.preventDefault(); $('#search').focus(); $('#search').select();
+  }
+  if (e.key === 'Enter' && S.selected && tag !== 'INPUT' && tag !== 'TEXTAREA' && !$('#modal-root').lastElementChild) {
+    runMachine(S.selected);
+  }
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !$('#modal-root').lastElementChild && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    e.preventDefault();
+    stepSelection(e.key === 'ArrowDown' ? 1 : -1);
+  }
+});
+function stepSelection(delta) {
+  if (S.total == null || S.total === 0) return;
+  let idx = -1;
+  for (const [i, r] of S.cache) if (r.n === S.selected) { idx = i; break; }
+  if (idx < 0) idx = 0; else idx = Math.max(0, Math.min(S.total - 1, idx + delta));
+  const r = S.cache.get(idx);
+  const wrap = $('#list-wrap');
+  const targetTop = S.view === 'list' ? idx * ROW_H : Math.floor(idx / Math.max(1, gridCols())) * 226;
+  if (targetTop < wrap.scrollTop + 40 || targetTop > wrap.scrollTop + wrap.clientHeight - 80) wrap.scrollTop = Math.max(0, targetTop - 80);
+  if (r) selectMachine(r.n);
+  else { fetchChunk(Math.floor(idx / CHUNK), listGen).then(() => { const rr = S.cache.get(idx); if (rr) selectMachine(rr.n); }); }
+}
+function gridCols() {
+  const w = $('#list-wrap').clientWidth - 8;
+  return Math.max(1, Math.floor((w + 12) / (218 + 12)));
+}
+
+$('#btn-available').addEventListener('click', () => {
+  const on = $('#btn-available').classList.contains('active');
+  if (on) { $('#btn-available').classList.remove('active'); S.folder = 'all'; setFolder('all'); }
+  else { $('#btn-available').classList.add('active'); $('#btn-fav').classList.remove('active'); setFolder('available'); }
+});
+$('#btn-fav').addEventListener('click', () => {
+  const on = $('#btn-fav').classList.contains('active');
+  if (on) { $('#btn-fav').classList.remove('active'); setFolder('all'); }
+  else { $('#btn-fav').classList.add('active'); $('#btn-available').classList.remove('active'); setFolder('favorite'); }
+});
+$$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
+  S.view = b.dataset.view;
+  $$('#view-seg button').forEach((x) => x.classList.toggle('active', x === b));
+  $('#list-wrap').scrollTop = 0;
+  doRenderVisible();
+}));
+// fields where "larger / newer first" is the natural order; everything else sorts A→Z
+const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 'refresh']);
+$('#sort').addEventListener('change', (e) => { S.sort = e.target.value; S.asc = !SORT_DESC.has(S.sort); reloadList(); });
+$('#btn-audit').addEventListener('click', async () => {
+  const b = $('#btn-audit'); b.classList.add('spin');
+  try { await api('/api/audit', { method: 'POST' }); toast('已开始重新审计 ROM', '后台扫描 rompath…', 'ok'); pollState(); } catch (e) { toast('审计失败', e.message, 'err'); }
+  setTimeout(() => b.classList.remove('spin'), 4000);
+});
+$('#btn-export').addEventListener('click', () => openExport(null));
+
+/* ---------------- boot ---------------- */
+(async function boot() {
+  renderFilterChips();
+  enhanceControls(document);
+  bootModal();
+  await Promise.all([pollState(), loadFolders()]);
+  // restore folder from config
+  if (S.cfg && S.cfg.last_folder && findFolder(S.cfg.last_folder)) { S.folder = S.cfg.last_folder; }
+  renderRail();
+  applyTheme(S.cfg.theme || 'aurora');
+  reloadList();
+  loadHero();
+})();

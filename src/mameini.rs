@@ -1,0 +1,148 @@
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct IniLine {
+    pub raw: String,
+    pub key: Option<String>,
+    pub value: Option<String>,
+    pub section: Option<String>,
+}
+
+pub struct MameIni {
+    pub path: PathBuf,
+    pub lines: Vec<IniLine>,
+}
+
+fn strip_quotes(v: &str) -> String {
+    let t = v.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn format_value(key: &str, val: &str) -> String {
+    let need_quote = val.is_empty()
+        || val.contains(' ')
+        || val.contains(';')
+        || val.contains('#')
+        || val.starts_with('"');
+    let v = if need_quote { format!("\"{}\"", val.replace('"', "")) } else { val.to_string() };
+    // MAME's own style: key padded to column 26
+    let mut s = key.to_string();
+    if s.len() < 26 {
+        s.push_str(&" ".repeat(26 - s.len()));
+    } else {
+        s.push(' ');
+    }
+    s.push_str(&v);
+    s
+}
+
+impl MameIni {
+    pub fn load(path: &Path) -> Self {
+        let mut lines = Vec::new();
+        let mut cur_section: Option<String> = None;
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let text = text.trim_start_matches('\u{feff}');
+            for raw in text.lines() {
+                let trimmed = raw.trim();
+                let mut key = None;
+                let mut value = None;
+                let mut section = None;
+                if trimmed.starts_with('#') {
+                    let h = trimmed.trim_start_matches('#').trim();
+                    let has_alpha = h.chars().any(|c| c.is_ascii_alphabetic());
+                    let all_upper = h.chars().filter(|c| c.is_ascii_alphabetic()).all(|c| c.is_ascii_uppercase());
+                    if h.len() > 3 && has_alpha && all_upper {
+                        cur_section = Some(h.to_string());
+                    }
+                } else if !trimmed.is_empty() {
+                    let mut it = trimmed.splitn(2, char::is_whitespace);
+                    if let Some(k) = it.next() {
+                        if !k.is_empty() && !k.starts_with('#') && !k.starts_with('[') {
+                            let v = it.next().unwrap_or("").trim();
+                            key = Some(k.to_string());
+                            value = Some(strip_quotes(v));
+                            section = cur_section.clone();
+                        }
+                    }
+                }
+                lines.push(IniLine { raw: raw.to_string(), key, value, section });
+            }
+        }
+        MameIni { path: path.to_path_buf(), lines }
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.lines
+            .iter()
+            .find(|l| l.key.as_deref() == Some(key))
+            .and_then(|l| l.value.clone())
+    }
+
+    pub fn set(&mut self, key: &str, value: &str) -> bool {
+        for l in self.lines.iter_mut() {
+            if l.key.as_deref() == Some(key) {
+                l.value = Some(value.to_string());
+                l.raw = format_value(key, value);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut out = String::new();
+        for l in &self.lines {
+            out.push_str(&l.raw);
+            out.push_str("\r\n");
+        }
+        std::fs::write(&self.path, out)
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut sections: Vec<Value> = Vec::new();
+        let mut cur_name = String::new();
+        let mut cur_opts: Vec<Value> = Vec::new();
+        for l in &self.lines {
+            if let Some(k) = &l.key {
+                if let Some(sec) = &l.section {
+                    if *sec != cur_name {
+                        if !cur_name.is_empty() || !cur_opts.is_empty() {
+                            sections.push(json!({ "name": cur_name, "options": std::mem::take(&mut cur_opts) }));
+                        }
+                        cur_name = sec.clone();
+                    }
+                }
+                let v = l.value.clone().unwrap_or_default();
+                cur_opts.push(json!({ "key": k, "value": v }));
+            }
+        }
+        if !cur_name.is_empty() || !cur_opts.is_empty() {
+            sections.push(json!({ "name": cur_name, "options": cur_opts }));
+        }
+        json!({ "path": self.path.to_string_lossy(), "exists": self.path.is_file(), "sections": sections })
+    }
+
+    pub fn resolve_list(&self, key: &str, mame_dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(v) = self.get(key) {
+            for seg in v.split(';') {
+                let s = seg.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                let p = PathBuf::from(s);
+                let p = if p.is_absolute() { p } else { mame_dir.join(p) };
+                out.push(p);
+            }
+        }
+        out
+    }
+}
