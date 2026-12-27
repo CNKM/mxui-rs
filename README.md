@@ -2,7 +2,7 @@
 
 MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
 
-界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），**无系统边框**：顶栏即标题栏（按住空白处拖动、双击最大化 / 还原），右上角是自绘的最小化 / 最大化(还原) / 关闭按钮；窗口透明、页面自绘 14px 圆角（圆角外深色遮罩，不露系统描边与投影），四边仍可拖动缩放。WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置、大小与最大化状态；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），**无系统边框**：顶栏即标题栏（按住空白处拖动、双击最大化 / 还原），右上角是自绘的最小化 / 最大化(还原) / 关闭按钮；窗口透明、页面自绘 14px 圆角（圆角外一层柔和投影压暗后面的窗口，不露系统描边），四边仍可拖动缩放；任务栏 / Alt-Tab 图标取 exe 内嵌图标。WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置、大小与最大化状态；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 
 ![首页：随机精选 + 机台列表](docs/screenshots/01-home.png)
 
@@ -29,7 +29,7 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wr
 - **机台库**：后台运行 `mame.exe -listxml` 流式解析（quick-xml），一次性导入 SQLite（WAL），之后筛选 / 排序 / 分页 / 搜索全部走 SQL 索引；全量重建走批量写入（内存回滚日志、关闭 fsync、大页缓存），结束后恢复 WAL 并后台刷新统计，不再 `VACUUM`。
 - **资料 DAT**：`mameinfo.dat`、`messinfo.dat`、`command.dat`、`gameinit.dat`、`story.dat`、`sysinfo.dat`、`history.xml`、`scores3.htm`、`mame_cn.lst`（中文名，GBK/UTF‑8）自动导入；按文件签名增量重建。
 - **文件夹树**：全部 / 收藏 / 可运行 / 缺 ROM / 机台类型 / 模拟状态 / 特性 / 原版克隆 / 厂商 / 驱动来源 / 年份 / 玩家数 / 显示类型 / 分辨率 / 刷新率 / 声道 / 控制器 / CPU / 自定义 `folders/*.ini`。
-- **筛选（左侧栏）**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD，全部收进左侧筛选树，工具栏不再单独放筛选按钮。
+- **筛选（左侧栏）**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD，全部收进左侧筛选树（各分类默认折叠，点箭头展开），工具栏不再单独放筛选按钮。
 - **图片/视频**：`icons/icons.zip`（`<romset>.ico`）、`snap/snap.zip`、`titles/titles.zip`、`snap/<romset>/0000.png` 及 `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` 目录；zip 内存索引 + 按需读取。
 - **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录（单次读取直接解析中央目录，ZIP64 回退 zip crate；索引在 listxml / DAT 导入期间并行完成），按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。点「重新校验 ROM」弹出校验窗口：进度条在窗口里，完成后同一窗口显示校验结果（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台 · CHD 完整），并自动刷新列表与文件夹计数。
 - **启动 MAME**：`mame.exe <machine>`，自动拼接 `-rompath`（IPS 输出前置）、隐藏控制台窗口，启动后把游戏窗口带到最前；支持高级启动参数：`-state/-autosave/-record/-playback/-input_directory/-snapshot_directory/-nvram_directory/-mngwrite/-aviwrite/-wavwrite`、软件项、附加参数。
@@ -50,7 +50,7 @@ mxui-rs.exe --rebuild
 mxui-rs.exe --no-open         # 只起本地服务，不打开窗口
 ```
 
-- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。无系统边框：去掉系统标题栏、边框、DWM 强调色描边与系统投影（WS_POPUP + 透明窗口），页面顶栏即标题栏（拖动 / 双击最大化），右上角自绘最小化 / 最大化(还原) / 关闭按钮经 WebView2 IPC 控制窗口，四边仍可拖动缩放；页面按 14px 圆角裁剪、圆角外用深色遮罩压暗，面板距窗口边仅 4–6px；窗口默认 1500×940 逻辑像素居中，关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`、最大化状态写入 `win_max`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。无系统边框：去掉系统标题栏、边框、DWM 强调色描边与系统投影（WS_POPUP + 透明窗口），页面顶栏即标题栏（拖动 / 双击最大化），右上角自绘最小化 / 最大化(还原) / 关闭按钮经 WebView2 IPC 控制窗口，四边仍可拖动缩放；页面按 14px 圆角裁剪、圆角外一层柔和投影压暗背景（最大化 / 还原时与窗口几何同帧同步，不闪），面板距窗口边 4–6px、面板圆角 16px；窗口默认 1500×940 逻辑像素居中，关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`、最大化状态写入 `win_max`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 - **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`、`WEB\`（WebView2 用户数据目录）），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，8 核机器约 20–40 秒，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
 - **图标**：`assets/icon.ico`（多尺寸）写进 exe 资源，`web/icon.png` 为前端 favicon/品牌标。
 - **搜索**：名称 / 英文名 / 中文名 / 厂商，外加**中文拼音首字母**（如 `三国战纪` → `sgzj`）。

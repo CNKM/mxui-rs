@@ -55,7 +55,7 @@ const S = {
   busy: false,
   heroName: null,
   hero: null,
-  folderOpen: new Set(['group:type']),
+  folderOpen: new Set(),
   folderShowAll: new Set(),
   railQuery: '',
 };
@@ -1398,6 +1398,14 @@ function initWindowChrome() {
     setMaxUi(!!on);
   };
   if (typeof window.__WIN_MAX === 'boolean') window.__winMax(window.__WIN_MAX);
+  // maximize / restore can come from the button, double-click, Win+Up, taskbar or snap: keep the
+  // rounded clip in step with the geometry inside the resize handler (runs before paint), so the
+  // corners never flash square/rounded for a frame while the shell's IPC update is in flight.
+  const fillsWorkArea = () => window.innerWidth >= screen.availWidth - 4 && window.innerHeight >= screen.availHeight - 4;
+  window.addEventListener('resize', () => {
+    const on = fillsWorkArea();
+    if (on !== document.body.classList.contains('win-max')) window.__winMax(on);
+  });
   $('#win-min').addEventListener('click', () => ipc('min'));
   maxBtn.addEventListener('click', () => ipc('max'));
   $('#win-close').addEventListener('click', () => ipc('close'));

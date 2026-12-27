@@ -331,6 +331,36 @@ pub fn run(
         }
     }
 
+    // The exe carries the app icon (assets/icon.ico, embedded by build.rs), but a frameless tao
+    // window has no icon of its own: the taskbar button, Alt-Tab and the thumbnail preview would
+    // show a blank icon. Push the embedded icon group (id 1) onto the window.
+    #[cfg(windows)]
+    unsafe {
+        use tao::platform::windows::WindowExtWindows;
+        use windows::core::PCWSTR;
+        use windows::Win32::{
+            Foundation::{HINSTANCE, HWND, LPARAM, WPARAM},
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, WM_SETICON,
+            },
+        };
+        if let Ok(hinst) = GetModuleHandleW(None) {
+            let hinst = HINSTANCE(hinst.0);
+            let id = PCWSTR(1 as *const u16);
+            for (which, cx) in [(ICON_BIG, 64i32), (ICON_SMALL, 32i32)] {
+                if let Ok(hicon) = LoadImageW(Some(hinst), id, IMAGE_ICON, cx, cx, LR_DEFAULTSIZE) {
+                    SendMessageW(
+                        HWND(window.hwnd() as *mut core::ffi::c_void),
+                        WM_SETICON,
+                        Some(WPARAM(which as usize)),
+                        Some(LPARAM(hicon.0 as isize)),
+                    );
+                }
+            }
+        }
+    }
+
     let mut last_normal: Option<Geom> = saved;
     let mut was_max = maximized;
     event_loop.run(move |event, _, control_flow| {

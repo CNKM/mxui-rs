@@ -21,9 +21,9 @@
   --warn: #fbbf24;
   --bad: #fb7185;
   --star: #fcd34d;
-  --r-lg: 22px;
-  --r-md: 14px;
-  --r-sm: 10px;
+  --r-lg: 16px;
+  --r-md: 12px;
+  --r-sm: 9px;
   --shadow: 0 20px 60px rgba(0, 0, 0, .45);
   --row-h: 78px;
   --rail-w: 268px;
@@ -656,8 +656,13 @@ body.has-ipc .win-controls { display: flex; }
 .win-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .topbar { -webkit-user-select: none; user-select: none; }
 body.win-max #app { padding: 3px 4px 3px; }
-/* the window itself is transparent: clip the page to rounded corners (square when maximized).
-   The canvas behind the clip is tinted dark so the cut-out corners dim whatever window sits
-   behind instead of showing a bright patch. */
-body.has-ipc { background: rgba(3, 7, 13, .93); clip-path: inset(0 round 14px); }
-body.has-ipc.win-max { clip-path: none; }
+/* frameless window: the window is transparent, the page is clipped to rounded corners and a
+   soft shadow is painted into the cut-out corners (so whatever sits behind is dimmed instead
+   of showing a hard bright patch). Square when maximized. */
+body.has-ipc { background: transparent; }
+body.has-ipc::before {
+  content: ''; position: fixed; inset: 4px; z-index: -2; pointer-events: none;
+  border-radius: 14px; box-shadow: 0 0 6px 14px rgba(0, 0, 0, .85);
+}
+body.has-ipc #app, body.has-ipc #modal-root > *, body.has-ipc #lightbox { clip-path: inset(0 round 14px); }
+body.has-ipc.win-max #app, body.has-ipc.win-max #modal-root > *, body.has-ipc.win-max #lightbox { clip-path: none; }
