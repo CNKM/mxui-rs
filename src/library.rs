@@ -48,7 +48,8 @@ fn load_cn(mame_dir: &Path) -> HashMap<String, String> {
     HashMap::new()
 }
 
-/// Run `mame -listxml`, parse, import into SQLite. Returns a user-facing error on failure.
+/// Run `mame -listxml`, parse it as a stream and write the machines into a staging table chunk
+/// by chunk (the live table is swapped in atomically at the end). Returns a user-facing error.
 fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
     let cfg = st.cfg.read().unwrap().clone();
     let exe = cfg.mame_exe_path();
@@ -68,33 +69,84 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|e| format!("无法启动 MAME（{}）：{}", exe.to_string_lossy(), e))?;
-    let stdout = child.stdout.take();
-    let parsed = match stdout {
-        Some(so) => {
-            let br = std::io::BufReader::with_capacity(1 << 20, so);
-            listxml::parse_listxml(br, |n| {
-                set_progress(st, "listxml", n as u64, 0);
-            })
+    let stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => {
+            let _ = child.kill();
+            return Err("无法读取 mame.exe -listxml 的输出".to_string());
         }
-        None => Err("no stdout".to_string()),
     };
+    let cn = load_cn(&mame_dir);
+    let mut conn = st.db.conn().map_err(|e| format!("打开数据库失败：{}", e))?;
+    if let Err(e) = st.db.begin_replace(&conn) {
+        let _ = child.kill();
+        return Err(format!("准备机台表失败：{}", e));
+    }
+    const CHUNK: usize = 2000;
+    let br = std::io::BufReader::with_capacity(1 << 20, stdout);
+    let mut chunk: Vec<listxml::Machine> = Vec::with_capacity(CHUNK);
+    let written = std::cell::Cell::new(0usize);
+    let mut write_err: Option<String> = None;
+    let parsed = listxml::parse_listxml_stream(
+        br,
+        |n| {
+            // before the first chunk is flushed show the parsed count; afterwards the
+            // "db-import" progress (machines written) takes over
+            if written.get() == 0 {
+                set_progress(st, "listxml", n as u64, 0);
+            }
+        },
+        |m| {
+            if write_err.is_some() {
+                return;
+            }
+            chunk.push(m);
+            if chunk.len() >= CHUNK {
+                match st.db.insert_machines_chunk(&mut conn, &chunk, &cn) {
+                    Ok(_) => {
+                        written.set(written.get() + chunk.len());
+                        chunk.clear();
+                        set_progress(st, "db-import", written.get() as u64, 0);
+                    }
+                    Err(e) => {
+                        write_err = Some(e);
+                        chunk.clear();
+                    }
+                }
+            }
+        },
+    );
     let status = child.wait();
-    let (build, machines) = match parsed {
-        Ok(v) => v,
+    if let Some(e) = write_err {
+        st.db.abort_replace(&conn);
+        return Err(format!("写入机台数据库失败：{}", e));
+    }
+    let build = match parsed {
+        Ok(b) => b,
         Err(e) => {
+            st.db.abort_replace(&conn);
             let code = status.ok().and_then(|s| s.code()).map(|c| format!("，退出码 {}", c)).unwrap_or_default();
             return Err(format!("读取 MAME 机台列表失败（mame.exe -listxml{}）：{}", code, e));
         }
     };
-    if machines.is_empty() {
+    if !chunk.is_empty() {
+        if let Err(e) = st.db.insert_machines_chunk(&mut conn, &chunk, &cn) {
+            st.db.abort_replace(&conn);
+            return Err(format!("写入机台数据库失败：{}", e));
+        }
+        written.set(written.get() + chunk.len());
+        chunk.clear();
+    }
+    let total = written.get();
+    if total == 0 {
+        st.db.abort_replace(&conn);
         return Err("mame.exe -listxml 没有返回任何机台；请确认选择的是 MAME 目录。".to_string());
     }
-    set_progress(st, "db-import", 0, machines.len() as u64);
-    let cn = load_cn(&mame_dir);
     let sig = file_sig(&exe);
-    st.db
-        .replace_machines(&machines, &build, &sig, &cn, &|c, t| set_progress(st, "db-import", c as u64, t as u64))
-        .map_err(|e| format!("写入机台数据库失败：{}", e))?;
+    if let Err(e) = st.db.finish_replace(&mut conn, &build, &sig, total) {
+        st.db.abort_replace(&conn);
+        return Err(format!("写入机台数据库失败：{}", e));
+    }
     set_progress(st, "idle", 0, 0);
     Ok(())
 }
@@ -336,9 +388,18 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             let will_audit = (cfg.auto_audit && audit_stale) || force;
             let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
             let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
+            if need_import {
+                // Full rebuild: skip WAL/fsync while writing the whole library.
+                st2.db.bulk_mode(true);
+                if let Err(e) = import_listxml_blocking(&st2) {
+                    st2.db.bulk_mode(false);
+                    return Err(e);
+                }
+            }
             // Indexing the ROM zips only reads their central directories and does not touch the
-            // database, so it runs on its own threads while listxml / DAT import is busy. The
-            // counts live in shared atomics and are reported live once the audit waits for it.
+            // database. It starts after the listxml import so it does not overlap the largest
+            // memory peak of the build, and runs in parallel with the DAT import. The counts
+            // live in shared atomics and are reported live once the audit waits for it.
             let idx_handle = if will_audit {
                 let rd = rom_dirs.clone();
                 let cur = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -354,14 +415,6 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             } else {
                 None
             };
-            if need_import {
-                // Full rebuild: skip WAL/fsync while writing the whole library.
-                st2.db.bulk_mode(true);
-                if let Err(e) = import_listxml_blocking(&st2) {
-                    st2.db.bulk_mode(false);
-                    return Err(e);
-                }
-            }
             if let Err(e) = import_dats_blocking(&st2) {
                 if need_import {
                     st2.db.bulk_mode(false);

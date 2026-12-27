@@ -222,10 +222,12 @@ impl Db {
         // Per-connection tuning: memory-mapped reads + a larger page cache make full-table
         // scans (list sorting, LIKE search, random pick) roughly 10-20x faster than the
         // default 2 MB cache + read() syscalls.
+        // cache_size is a per-connection page-cache cap: keep the normal connections small
+        // (several can be open at once) and give the bulk import a moderate one.
         if self.bulk.load(Ordering::Relaxed) {
-            let _ = c.execute_batch("PRAGMA mmap_size=536870912; PRAGMA cache_size=-262144; PRAGMA temp_store=MEMORY; PRAGMA synchronous=OFF;");
+            let _ = c.execute_batch("PRAGMA mmap_size=268435456; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY; PRAGMA synchronous=OFF;");
         } else {
-            let _ = c.execute_batch("PRAGMA mmap_size=536870912; PRAGMA cache_size=-40000; PRAGMA temp_store=MEMORY;");
+            let _ = c.execute_batch("PRAGMA mmap_size=268435456; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY;");
         }
         Ok(c)
     }
@@ -415,41 +417,33 @@ impl Db {
         c.query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0)).unwrap_or(0)
     }
 
-    pub fn replace_machines(
-        &self,
-        machines: &[Machine],
-        build: &str,
-        sig: &str,
-        cn: &HashMap<String, String>,
-        progress: &dyn Fn(usize, usize),
-    ) -> Result<(), String> {
-        let mut c = self.conn().map_err(|e| e.to_string())?;
-        let tx = c.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM machines", []).map_err(|e| e.to_string())?;
-        // Bulk load: drop the machine indexes first and rebuild them once after the insert —
-        // maintaining ten indexes across 50k inserts is far slower than one sort per index.
-        for ix in [
-            "idx_m_desc", "idx_m_loc", "idx_m_mfr", "idx_m_year", "idx_m_type", "idx_m_drv", "idx_m_avail", "idx_m_roms",
-            "idx_m_src", "idx_m_players",
-        ] {
-            let _ = tx.execute(&format!("DROP INDEX IF EXISTS {}", ix), []);
-        }
+    /// Bulk replace, step 1: create an empty staging table `machines_new` with the same schema.
+    /// The live `machines` table stays readable until `finish_replace` swaps the staging table in.
+    pub fn begin_replace(&self, c: &Connection) -> Result<(), String> {
+        let sql: String = c
+            .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='machines'", [], |r| r.get(0))
+            .map_err(|e| format!("读取机台表结构失败：{}", e))?;
+        let staging = sql.replacen("machines", "machines_new", 1);
+        c.execute_batch(&format!("DROP TABLE IF EXISTS machines_new; {};", staging)).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Bulk replace, step 2: insert one chunk of machines into `machines_new` (own transaction;
+    /// the detail JSON / control summaries are generated for this chunk only).
+    pub fn insert_machines_chunk(&self, c: &mut Connection, machines: &[Machine], cn: &HashMap<String, String>) -> Result<(), String> {
         let prepared = prepare_machine_rows(machines, cn);
+        let tx = c.transaction().map_err(|e| e.to_string())?;
         {
             let mut st = tx
                 .prepare(
-                    "INSERT INTO machines(name,description,localized,year,manufacturer,sourcefile,cloneof,romof,sampleof,
+                    "INSERT INTO machines_new(name,description,localized,year,manufacturer,sourcefile,cloneof,romof,sampleof,
                      mtype,isbios,isdevice,ismechanical,runnable,drv_status,drv_emu,savestate,players,coins,channels,
                      disp_type,disp_rotate,disp_w,disp_h,refresh,roms_total,chds_total,has_chd,has_sample,has_sw,has_slot,has_dip,
                      ctrl,cpus,detail,py)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
                 )
                 .map_err(|e| e.to_string())?;
-            let total_rows = machines.len();
-            for (i, (m, (loc, ctrl, cpus, detail_s, py))) in machines.iter().zip(prepared.into_iter()).enumerate() {
-                if i % 500 == 0 {
-                    progress(i, total_rows);
-                }
+            for (m, (loc, ctrl, cpus, detail_s, py)) in machines.iter().zip(prepared.into_iter()) {
                 let disp = m
                     .displays
                     .iter()
@@ -495,8 +489,17 @@ impl Db {
                 ])
                 .map_err(|e| e.to_string())?;
             }
-            progress(total_rows, total_rows);
         }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Bulk replace, step 3: swap the staging table in, rebuild the indexes and store the
+    /// build/sig metadata — one transaction, so readers keep seeing the old library until it commits.
+    pub fn finish_replace(&self, c: &mut Connection, build: &str, sig: &str, _count: usize) -> Result<(), String> {
+        let tx = c.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DROP TABLE machines", []).map_err(|e| e.to_string())?;
+        tx.execute("ALTER TABLE machines_new RENAME TO machines", []).map_err(|e| e.to_string())?;
         tx.execute_batch(INDEXES).map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT INTO meta(k,v) VALUES('build',?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
@@ -515,6 +518,11 @@ impl Db {
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Drop the staging table after a failed import (the live table is untouched).
+    pub fn abort_replace(&self, c: &Connection) {
+        let _ = c.execute("DROP TABLE IF EXISTS machines_new", []);
     }
 
     pub fn import_cn(&self, cn: &HashMap<String, String>) -> Result<(), String> {

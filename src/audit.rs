@@ -300,151 +300,157 @@ pub fn run_audit(
         }
     };
 
-    let c = db.conn().map_err(|e| e.to_string())?;
+    let mut c = db.conn().map_err(|e| e.to_string())?;
     let _ = c.execute("UPDATE machines SET audited=0", []);
-
-    // Read machines
-    let mut st = c
-        .prepare("SELECT id, name, cloneof, romof, sampleof, runnable, detail FROM machines")
-        .map_err(|e| e.to_string())?;
-    let rows: Vec<(i64, String, String, String, String, i64, String)> = st
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, String>(6)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
-    let total = rows.len();
-    let threads = worker_count(total);
-    let next = AtomicUsize::new(0);
-    let done = AtomicUsize::new(0);
-    let out_mu: Mutex<Vec<AuditRow>> = Mutex::new(Vec::with_capacity(total));
-    // Every machine is matched against the read-only zip index in parallel; the calling thread
-    // reports progress until all workers are done.
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                let mut local: Vec<AuditRow> = Vec::new();
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= total {
-                        break;
-                    }
-                    let (id, name, cloneof, romof, sampleof, runnable, detail) = &rows[i];
-                    let d: DDetail = serde_json::from_str(detail).unwrap_or(DDetail { roms: vec![], disks: vec![], samples: vec![] });
-                    // Candidate zip stems in lookup order: own romset first, then cloneof/romof.
-                    let mut cands: Vec<String> = Vec::with_capacity(3);
-                    cands.push(name.to_ascii_lowercase());
-                    if !cloneof.is_empty() {
-                        let c = cloneof.to_ascii_lowercase();
-                        if !cands.contains(&c) {
-                            cands.push(c);
-                        }
-                    }
-                    if !romof.is_empty() {
-                        let c = romof.to_ascii_lowercase();
-                        if !cands.contains(&c) {
-                            cands.push(c);
-                        }
-                    }
-                    let mut good = 0i64;
-                    let mut bad = 0i64;
-                    let mut missing = 0i64;
-                    for rom in &d.roms {
-                        let lookup: &str = if !rom.merge.is_empty() { &rom.merge } else { &rom.name };
-                        // listxml ROM names are lowercase; only pay for lowercasing when they are not
-                        let lowered: Cow<str> = if lookup.bytes().any(|b| b.is_ascii_uppercase()) {
-                            Cow::Owned(lookup.to_ascii_lowercase())
-                        } else {
-                            Cow::Borrowed(lookup)
-                        };
-                        // a ROM merged into the parent is looked up in the parents first
-                        let hit = if !rom.merge.is_empty() {
-                            cands.iter().skip(1).chain(cands.iter().take(1)).find_map(|c| {
-                                idx.zips.get(c.as_str()).and_then(|e| e.get(lowered.as_ref()))
-                            })
-                        } else {
-                            cands.iter().find_map(|c| idx.zips.get(c.as_str()).and_then(|e| e.get(lowered.as_ref())))
-                        };
-                        match hit {
-                            Some((crc, _size)) => {
-                                if rom.crc == 0 || *crc == rom.crc {
-                                    good += 1;
-                                } else {
-                                    bad += 1;
-                                }
-                            }
-                            None => {
-                                if rom.status == 2 || rom.optional {
-                                    // nodump / optional: not a failure
-                                } else {
-                                    missing += 1;
-                                }
-                            }
-                        }
-                    }
-                    let mut chd_good = 0i64;
-                    for dk in &d.disks {
-                        if chd_exists(rom_dirs, &cands, dk.name.as_ref()) {
-                            chd_good += 1;
-                        } else if dk.optional || dk.status == 2 {
-                            chd_good += 1;
-                        }
-                    }
-                    let chd_total = d.disks.len() as i64;
-                    let smp = if d.samples.is_empty() && sampleof.is_empty() {
-                        1
-                    } else {
-                        let target = if !sampleof.is_empty() { sampleof.as_str() } else { name.as_str() };
-                        if samples_ok(sample_dirs, target) { 1 } else { 0 }
-                    };
-                    let available = if *runnable != 0 && missing == 0 && bad == 0 && chd_good == chd_total { 1 } else { 0 };
-                    local.push(AuditRow {
-                        id: *id,
-                        roms_good: good,
-                        roms_bad: bad,
-                        chds_good: chd_good,
-                        samples_ok: smp,
-                        available,
-                    });
-                    done.fetch_add(1, Ordering::Relaxed);
-                }
-                out_mu.lock().unwrap().extend(local);
-            });
-        }
-        loop {
-            let d = done.load(Ordering::Relaxed);
-            progress("audit", d.min(total), total);
-            if d >= total {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(120));
-        }
-    });
-    let out = out_mu.into_inner().unwrap();
-    progress("audit", total, total);
-
-    // Batch update
-    let mut c2 = db.conn().map_err(|e| e.to_string())?;
-    let tx = c2.transaction().map_err(|e| e.to_string())?;
-    {
-        let mut ust = tx
-            .prepare("UPDATE machines SET roms_good=?1, roms_bad=?2, chds_good=?3, samples_ok=?4, available=?5, audited=1 WHERE id=?6")
-            .map_err(|e| e.to_string())?;
-        for r in &out {
-            ust.execute(params![r.roms_good, r.roms_bad, r.chds_good, r.samples_ok, r.available, r.id])
+    let total: usize = c
+        .query_row("SELECT COUNT(*) FROM machines", [], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())? as usize;
+    let threads = worker_count(total.max(1));
+    // Machines are audited in id-ordered batches: only one batch of detail JSON is in memory at
+    // a time, and every batch is written back in its own transaction.
+    const BATCH: i64 = 4000;
+    let mut last_id: i64 = 0;
+    let mut done_total: usize = 0;
+    loop {
+        let rows: Vec<(i64, String, String, String, String, i64, String)> = {
+            let mut st = c
+                .prepare(
+                    "SELECT id, name, cloneof, romof, sampleof, runnable, detail FROM machines WHERE id > ?1 ORDER BY id LIMIT ?2",
+                )
                 .map_err(|e| e.to_string())?;
+            let it = st
+                .query_map(params![last_id, BATCH], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            it.flatten().collect()
+        };
+        if rows.is_empty() {
+            break;
         }
+        let batch = rows.len();
+        if let Some(last) = rows.last() {
+            last_id = last.0;
+        }
+        let next = AtomicUsize::new(0);
+        let out_mu: Mutex<Vec<AuditRow>> = Mutex::new(Vec::with_capacity(batch));
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(batch).max(1) {
+                s.spawn(|| {
+                    let mut local: Vec<AuditRow> = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= batch {
+                            break;
+                        }
+                        let (id, name, cloneof, romof, sampleof, runnable, detail) = &rows[i];
+                        let d: DDetail = serde_json::from_str(detail).unwrap_or(DDetail { roms: vec![], disks: vec![], samples: vec![] });
+                        // Candidate zip stems in lookup order: own romset first, then cloneof/romof.
+                        let mut cands: Vec<String> = Vec::with_capacity(3);
+                        cands.push(name.to_ascii_lowercase());
+                        if !cloneof.is_empty() {
+                            let c = cloneof.to_ascii_lowercase();
+                            if !cands.contains(&c) {
+                                cands.push(c);
+                            }
+                        }
+                        if !romof.is_empty() {
+                            let c = romof.to_ascii_lowercase();
+                            if !cands.contains(&c) {
+                                cands.push(c);
+                            }
+                        }
+                        let mut good = 0i64;
+                        let mut bad = 0i64;
+                        let mut missing = 0i64;
+                        for rom in &d.roms {
+                            let lookup: &str = if !rom.merge.is_empty() { &rom.merge } else { &rom.name };
+                            // listxml ROM names are lowercase; only pay for lowercasing when they are not
+                            let lowered: Cow<str> = if lookup.bytes().any(|b| b.is_ascii_uppercase()) {
+                                Cow::Owned(lookup.to_ascii_lowercase())
+                            } else {
+                                Cow::Borrowed(lookup)
+                            };
+                            // a ROM merged into the parent is looked up in the parents first
+                            let hit = if !rom.merge.is_empty() {
+                                cands.iter().skip(1).chain(cands.iter().take(1)).find_map(|c| {
+                                    idx.zips.get(c.as_str()).and_then(|e| e.get(lowered.as_ref()))
+                                })
+                            } else {
+                                cands.iter().find_map(|c| idx.zips.get(c.as_str()).and_then(|e| e.get(lowered.as_ref())))
+                            };
+                            match hit {
+                                Some((crc, _size)) => {
+                                    if rom.crc == 0 || *crc == rom.crc {
+                                        good += 1;
+                                    } else {
+                                        bad += 1;
+                                    }
+                                }
+                                None => {
+                                    if rom.status == 2 || rom.optional {
+                                        // nodump / optional: not a failure
+                                    } else {
+                                        missing += 1;
+                                    }
+                                }
+                            }
+                        }
+                        let mut chd_good = 0i64;
+                        for dk in &d.disks {
+                            if chd_exists(rom_dirs, &cands, dk.name.as_ref()) {
+                                chd_good += 1;
+                            } else if dk.optional || dk.status == 2 {
+                                chd_good += 1;
+                            }
+                        }
+                        let chd_total = d.disks.len() as i64;
+                        let smp = if d.samples.is_empty() && sampleof.is_empty() {
+                            1
+                        } else {
+                            let target = if !sampleof.is_empty() { sampleof.as_str() } else { name.as_str() };
+                            if samples_ok(sample_dirs, target) { 1 } else { 0 }
+                        };
+                        let available = if *runnable != 0 && missing == 0 && bad == 0 && chd_good == chd_total { 1 } else { 0 };
+                        local.push(AuditRow {
+                            id: *id,
+                            roms_good: good,
+                            roms_bad: bad,
+                            chds_good: chd_good,
+                            samples_ok: smp,
+                            available,
+                        });
+                    }
+                    out_mu.lock().unwrap().extend(local);
+                });
+            }
+        });
+        let out = out_mu.into_inner().unwrap();
+        {
+            let tx = c.transaction().map_err(|e| e.to_string())?;
+            {
+                let mut ust = tx
+                    .prepare("UPDATE machines SET roms_good=?1, roms_bad=?2, chds_good=?3, samples_ok=?4, available=?5, audited=1 WHERE id=?6")
+                    .map_err(|e| e.to_string())?;
+                for r in &out {
+                    ust.execute(params![r.roms_good, r.roms_bad, r.chds_good, r.samples_ok, r.available, r.id])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        done_total += batch;
+        progress("audit", done_total.min(total), total);
     }
-    tx.commit().map_err(|e| e.to_string())?;
+    progress("audit", total, total);
     db.set_meta("audit_at", &crate::db::now_secs().to_string());
     db.refresh_audit_summary();
     Ok(())

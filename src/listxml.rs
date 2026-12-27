@@ -154,14 +154,18 @@ impl Machine {
 
 /// Stream-parse `mame -listxml` output.
 /// `on_machine` is called for every machine (used for progress reporting).
-pub fn parse_listxml<R: BufRead>(
+/// Parse `mame -listxml` and hand every finished machine to `on_machine` (streaming: the
+/// caller can write them in batches instead of keeping the whole library in memory).
+/// `on_progress` is called every 500 machines with the parsed count.
+pub fn parse_listxml_stream<R: BufRead>(
     mut reader: R,
-    mut on_machine: impl FnMut(usize),
-) -> Result<(String, Vec<Machine>), String> {
+    mut on_progress: impl FnMut(usize),
+    mut on_machine: impl FnMut(Machine),
+) -> Result<String, String> {
     let mut xml = Reader::from_reader(&mut reader);
     xml.config_mut().trim_text(false);
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut machines: Vec<Machine> = Vec::new();
+    let mut count = 0usize;
     let mut build = String::new();
     let mut cur: Option<Machine> = None;
     let mut text_field: u8 = 0;
@@ -541,10 +545,11 @@ pub fn parse_listxml<R: BufRead>(
                     b"machine" => {
                         if let Some(mut m) = cur.take() {
                             m.finalize();
-                            machines.push(m);
-                            if machines.len() - last_report >= 500 {
-                                last_report = machines.len();
-                                on_machine(machines.len());
+                            count += 1;
+                            on_machine(m);
+                            if count - last_report >= 500 {
+                                last_report = count;
+                                on_progress(count);
                             }
                         }
                     }
@@ -559,8 +564,8 @@ pub fn parse_listxml<R: BufRead>(
         }
         buf.clear();
     }
-    on_machine(machines.len());
-    Ok((build, machines))
+    on_progress(count);
+    Ok(build)
 }
 
 fn add_rom(cur: &mut Option<Machine>, e: &BytesStart, dec: quick_xml::encoding::Decoder) {
