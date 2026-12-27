@@ -163,8 +163,6 @@ function bootPickMameDir() {
   openDirPicker(tmp);
 }
 function bindBootActions(actions) {
-  const retry = actions.querySelector('#boot-retry');
-  if (retry) retry.addEventListener('click', () => { bootDone = false; bootModal(); pollState(); });
   const pick = actions.querySelector('#boot-pick');
   if (pick) pick.addEventListener('click', bootPickMameDir);
 }
@@ -185,7 +183,7 @@ function updateBootModal(st, prog) {
     $('#boot-pct').textContent = '';
     bar.classList.remove('indet'); fill.style.width = '0%';
     $('#boot-note').textContent = '点「选择 MAME 目录…」指定包含 mame.exe / mame.ini / roms 的文件夹；保存后会自动扫描并建立机台库（约 2–3 分钟）。也可以稍后在「设置 → 路径」里修改。';
-    actions.innerHTML = `<button class="btn primary" id="boot-pick">选择 MAME 目录…</button><button class="btn ghost" id="boot-retry">重试</button>`;
+    actions.innerHTML = `<button class="btn primary" id="boot-pick">选择 MAME 目录…</button>`;
     bindBootActions(actions);
     return;
   }
