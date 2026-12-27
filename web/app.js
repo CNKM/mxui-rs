@@ -1104,8 +1104,8 @@ async function openSettings(tab = 'general') {
           <div><div class="about-name">MXUI·RS<i>v${esc(ver)}</i></div><div class="about-sub">MAME 街机前端 · Rust 后端 + 浏览器界面</div></div>
         </div>
         <div class="about-rows">
+          <div class="about-row"><span>作者</span><b>PeerLessSoul</b></div>
           <div class="about-row"><span>基于</span><b>MXUI 重新构建</b></div>
-          <div class="about-row"><span>原作者</span><b>PeerLessSoul</b></div>
           <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs" target="_blank" rel="noopener">https://github.com/CNKM/mxui-rs</a></div>
         </div>
       </div>`;
