@@ -332,6 +332,46 @@ impl Db {
         }
     }
 
+    /// Aggregate result of the last ROM audit, stored as JSON in meta["audit_summary"] so the UI
+    /// can show a summary ("可运行 N 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台") when it finishes.
+    pub fn refresh_audit_summary(&self) {
+        let c = match self.conn() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let row: rusqlite::Result<(i64, i64, i64, i64, i64, i64, i64, i64, i64)> = c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(available),0), COALESCE(SUM(roms_good),0), COALESCE(SUM(roms_total),0), \
+                    COALESCE(SUM(roms_bad),0), \
+                    COALESCE(SUM(CASE WHEN roms_bad > 0 THEN 1 ELSE 0 END),0), \
+                    COALESCE(SUM(CASE WHEN roms_good + roms_bad < roms_total THEN 1 ELSE 0 END),0), \
+                    COALESCE(SUM(chds_good),0), COALESCE(SUM(chds_total),0) \
+             FROM machines WHERE audited = 1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
+        );
+        if let Ok((machines, available, roms_good, roms_total, roms_bad, bad, missing, chds_good, chds_total)) = row {
+            let v = serde_json::json!({
+                "machines": machines, "available": available,
+                "roms_good": roms_good, "roms_total": roms_total, "roms_bad": roms_bad,
+                "bad": bad, "missing": missing,
+                "chds_good": chds_good, "chds_total": chds_total,
+            });
+            self.set_meta("audit_summary", &v.to_string());
+        }
+    }
+
     pub fn machine_count(&self) -> i64 {
         let c = match self.conn() {
             Ok(c) => c,

@@ -56,6 +56,12 @@ pub struct Config {
     pub art_dirs: HashMap<String, String>,
     pub auto_audit: bool,
     pub run_defaults: RunDefaults,
+    /// Last app-window geometry (screen pixels: x, y, w, h), written when the window closes and
+    /// restored on the next start. win_w/win_h = 0 means "no saved geometry yet".
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
 }
 
 impl Default for Config {
@@ -76,6 +82,10 @@ impl Default for Config {
             art_dirs: HashMap::new(),
             auto_audit: true,
             run_defaults: RunDefaults::default(),
+            win_x: 0,
+            win_y: 0,
+            win_w: 0,
+            win_h: 0,
         }
     }
 }

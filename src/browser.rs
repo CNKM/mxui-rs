@@ -69,16 +69,37 @@ pub fn chromium_windows() -> Vec<isize> {
 }
 
 /// Best effort: Chromium ignores `--window-position` when an instance is already running, so
-/// once the *new* app window shows up (title contains `hint`, HWND not in `exclude`) move it
-/// to the centre of the screen at 1500x940 DIP. Returns the window handle so the caller can
-/// wait for it to be closed.
+/// once the *new* app window exists (still hidden) place it: at `saved` geometry if given and
+/// still on screen, otherwise centred at 1500x940 DIP. Returns the window handle so the caller
+/// can wait for it to be closed.
 #[cfg(windows)]
-pub fn center_app_window(title_hint: &str, alt_hint: &str, exclude: &[isize]) -> Option<isize> {
-    platform::center_window_by_title(title_hint, alt_hint, exclude)
+pub fn center_app_window(
+    title_hint: &str,
+    alt_hint: &str,
+    exclude: &[isize],
+    saved: Option<(i32, i32, i32, i32)>,
+) -> Option<isize> {
+    platform::center_window_by_title(title_hint, alt_hint, exclude, saved)
 }
 
 #[cfg(not(windows))]
-pub fn center_app_window(_title_hint: &str, _alt_hint: &str, _exclude: &[isize]) -> Option<isize> {
+pub fn center_app_window(
+    _title_hint: &str,
+    _alt_hint: &str,
+    _exclude: &[isize],
+    _saved: Option<(i32, i32, i32, i32)>,
+) -> Option<isize> {
+    None
+}
+
+/// Outer rectangle of a window in screen pixels: (x, y, w, h).
+#[cfg(windows)]
+pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    platform::window_rect(hwnd)
+}
+
+#[cfg(not(windows))]
+pub fn window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     None
 }
 
@@ -280,7 +301,47 @@ mod platform {
         ctx.out
     }
 
-    pub fn center_window_by_title(hint: &str, alt_hint: &str, exclude: &[isize]) -> Option<isize> {
+    /// A saved window rect is reused only when it is big enough and still reachable on screen
+    /// (at least a title-bar strip must overlap the primary work area); oversized rects are
+    /// clamped to the work area.
+    fn visible_saved(r: (i32, i32, i32, i32), work: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+        let (mut x, mut y, mut w, mut h) = r;
+        if w < 400 || h < 300 {
+            return None;
+        }
+        let (al, at, aw, ah) = work;
+        w = w.min(aw);
+        h = h.min(ah);
+        let ix = (x + w).min(al + aw) - x.max(al);
+        let iy = (y + h).min(at + ah) - y.max(at);
+        if ix < 200 || iy < 60 {
+            return None;
+        }
+        x = x.clamp(al, al + aw - w);
+        y = y.clamp(at, at + ah - h);
+        Some((x, y, w, h))
+    }
+
+    /// Outer rectangle of a window in screen pixels: (x, y, w, h).
+    pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        use windows::Win32::Foundation::{HWND, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(HWND(hwnd as *mut core::ffi::c_void), &mut r).ok()? };
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        Some((r.left, r.top, w, h))
+    }
+
+    pub fn center_window_by_title(
+        hint: &str,
+        alt_hint: &str,
+        exclude: &[isize],
+        saved: Option<(i32, i32, i32, i32)>,
+    ) -> Option<isize> {
         use windows::core::BOOL;
         use windows::Win32::Foundation::{HWND, LPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -327,13 +388,17 @@ mod platform {
             if ctx.found != 0 {
                 let hwnd = HWND(ctx.found as *mut core::ffi::c_void);
                 if let Some((al, at, aw, ah)) = work_area_phys() {
-                    // 1500 x 940 DIP, clamped to the work area
-                    let dpi = unsafe { GetDpiForSystem() };
-                    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-                    let cw = ((1500.0 * scale).round() as i32).min(aw);
-                    let ch = ((940.0 * scale).round() as i32).min(ah);
-                    let x = al + (aw - cw).max(0) / 2;
-                    let y = at + (ah - ch).max(0) / 2;
+                    let (x, y, cw, ch) = match saved.and_then(|r| visible_saved(r, (al, at, aw, ah))) {
+                        Some(r) => r,
+                        None => {
+                            // no usable saved geometry: 1500 x 940 DIP, centred in the work area
+                            let dpi = unsafe { GetDpiForSystem() };
+                            let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+                            let cw = ((1500.0 * scale).round() as i32).min(aw);
+                            let ch = ((940.0 * scale).round() as i32).min(ah);
+                            (al + (aw - cw).max(0) / 2, at + (ah - ch).max(0) / 2, cw, ch)
+                        }
+                    };
                     unsafe {
                         let _ = SetWindowPos(hwnd, None, x, y, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
                     }

@@ -1,6 +1,6 @@
 # MXUI·RS
 
-MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，审计 ROM，一键启动游戏。
+MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
 
 界面由**系统默认浏览器的应用窗口**承载（Chromium 系 `--app=URL`，无地址栏、无标签栏，用浏览器自己的档案；其它浏览器退回普通标签页），不内嵌 WebView、不在程序目录写任何浏览器文件。关闭窗口即退出进程。
 
@@ -28,11 +28,10 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文
 - **文件夹树**：全部 / 收藏 / 可运行 / 缺 ROM / 机台类型 / 模拟状态 / 特性 / 原版克隆 / 厂商 / 驱动来源 / 年份 / 玩家数 / 显示类型 / 分辨率 / 刷新率 / 声道 / 控制器 / CPU / 自定义 `folders/*.ini`。
 - **筛选**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD。
 - **图片/视频**：`icons/icons.zip`（`<romset>.ico`）、`snap/snap.zip`、`titles/titles.zip`、`snap/<romset>/0000.png` 及 `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` 目录；zip 内存索引 + 按需读取。
-- **ROM 审计**：扫描 `rompath` 下所有 `*.zip` 中央目录，按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。
+- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录，按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。完成后弹出结果汇总（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台）并自动刷新列表与文件夹计数。
 - **启动 MAME**：`mame.exe <machine>`，自动拼接 `-rompath`（IPS 输出前置）、隐藏控制台窗口，启动后把游戏窗口带到最前；支持高级启动参数：`-state/-autosave/-record/-playback/-input_directory/-snapshot_directory/-nvram_directory/-mngwrite/-aviwrite/-wavwrite`、软件项、附加参数。
 - **IPS 补丁**：`ips/<machine>/*.ips` 与 `ips/<machine>.dat`，生成 `ipscache/roms/<machine>.zip`，下次启动自动生效。
 - **mame.ini 可视化编辑**：318 项按类型渲染（开关 / 数字 / 路径 / 文本 / 选择 / 多值）+ 中文说明，分「常用 / 显示 / 音频 / 输入 / 路径 / 系统 / 全部」页签，搜索匹配键名与说明；保存前备份 `mame.ini.mxui-rs.bak`；路径类选项带「浏览」目录选择器。
-- **导出**：`lst`（纯 ROM 名）、`loc`（ROM 名 + 中文名）、`dat`（ClrMamePro XML）。
 - **收藏**：存 SQLite，列表可筛「收藏」。
 - **只监听本机**：HTTP 服务只绑 `127.0.0.1`，并拒绝非本机 Host / 外站 Origin 的请求。
 
@@ -49,7 +48,7 @@ mxui-rs.exe --print-browser   # 打印探测到的默认浏览器（含是否 Ch
 mxui-rs.exe --no-open         # 只起本地服务，不打开窗口
 ```
 
-- **界面外壳**：系统默认浏览器应用窗口。Windows 从注册表 `HKCU\...\UrlAssociations\http\UserChoice` → `ProgId` → `HKCR\<ProgId>\shell\open\command` 解析 exe（兜底 `App Paths`）；Linux 用 `xdg-settings get default-web-browser` → `.desktop` 的 `Exec=`（兜底 `$BROWSER`、`PATH`）。Chromium 系（Edge / Chrome / Brave / Vivaldi …）以 `--app=URL` 打开无地址栏窗口，出现后居中为 1500×940 逻辑尺寸；Firefox 等退回普通标签页。`MXUI_BROWSER=<exe>` 可覆盖探测结果。
+- **界面外壳**：系统默认浏览器应用窗口。Windows 从注册表 `HKCU\...\UrlAssociations\http\UserChoice` → `ProgId` → `HKCR\<ProgId>\shell\open\command` 解析 exe（兜底 `App Paths`）；Linux 用 `xdg-settings get default-web-browser` → `.desktop` 的 `Exec=`（兜底 `$BROWSER`、`PATH`）。Chromium 系（Edge / Chrome / Brave / Vivaldi …）以 `--app=URL` 打开无地址栏窗口，出现后居中为 1500×940 逻辑尺寸；关闭时记住窗口的位置与大小（`config.json` 的 `win_x/win_y/win_w/win_h`），下次启动直接恢复；Firefox 等退回普通标签页。`MXUI_BROWSER=<exe>` 可覆盖探测结果。
 - **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，约 2–3 分钟，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
 - **图标**：`assets/icon.ico`（多尺寸）写进 exe 资源，`web/icon.png` 为前端 favicon/品牌标。
 - **搜索**：名称 / 英文名 / 中文名 / 厂商，外加**中文拼音首字母**（如 `三国战纪` → `sgzj`）。
@@ -70,7 +69,7 @@ debug 构建与 release 一样是 Windows GUI 子系统，不弹控制台窗口�
 
 ```
 src/
-  main.rs      启动、AppState、后台任务（-listxml 导入 / DAT 导入 / 审计）、单实例检测
+  main.rs      启动、AppState、后台任务（-listxml 导入 / DAT 导入 / ROM 校验）、单实例检测
   config.rs    配置（<exe>\data\config.json）与 MAME 目录探测
   pinyin.rs    汉字 → 拼音首字母表（供中文拼音搜索）
   mameini.rs   mame.ini 解析/保存（保留注释与分区）
@@ -78,7 +77,7 @@ src/
   db.rs        SQLite schema、机台导入、查询（文件夹/筛选/排序/分页）、详情、DAT 表、收藏、好玩度
   dats.rs      mameinfo/command/gameinit/story/sysinfo/history.xml/scores3.htm/mame_cn.lst 解析
   art.rs       图片/视频 zip 索引与读取
-  audit.rs     rompath zip 中央目录索引 + CRC 审计（merge/clone/romof/CHD/samples）
+  audit.rs     rompath zip 中央目录索引 + CRC 校验（merge/clone/romof/CHD/samples）
   run.rs       MAME 启动参数构造、进程管理、IPS 补丁应用、游戏窗口置前
   browser.rs   默认浏览器探测、--app 应用窗口打开、居中、窗口枚举/置前
   api.rs       HTTP API（axum）与静态资源（rust-embed 内嵌 web/）、仅本机来源校验
@@ -88,7 +87,7 @@ web/
   ui_kit.js    自定义表单控件（下拉/数字/开关/路径）与启动等待窗
   ini_meta.js  mame.ini 318 项的类型与中文说明
   ini_tab.js   MAME 选项页（分类页签、搜索、草稿保存）
-  app.js       前端逻辑（虚拟滚动、文件夹树、详情、设置、IPS/导出/高级启动）
+  app.js       前端逻辑（虚拟滚动、文件夹树、详情、设置、IPS/高级启动）
 assets/
   icon.ico / icon_128.rgba   程序图标
 build.rs      嵌入 exe 图标资源（winresource）
@@ -101,7 +100,7 @@ docs/
 | 位置 | 何时写 |
 | --- | --- |
 | `<exe>\data\config.json` | 启动时（首次/配置变化）、保存设置、收藏/上次运行机台 |
-| `<exe>\data\mxui.db`（+ `-wal`/`-shm` 临时文件） | 导入机台/DAT、审计结果、收藏、游玩次数、好玩度 |
+| `<exe>\data\mxui.db`（+ `-wal`/`-shm` 临时文件） | 导入机台/DAT、ROM 校验结果、收藏、游玩次数、好玩度 |
 | `<mame_dir>\mame.ini`（另备份 `mame.ini.mxui-rs.bak`） | 仅在设置 → MAME 选项里点「保存设置」时 |
 | `<mame_dir>\ipscache\roms\<romset>.zip`、`ipscache\cfg\` | 仅在应用 IPS 补丁时 |
 
@@ -109,7 +108,7 @@ docs/
 
 ### SQLite 表
 
-- `machines`：机台一行一记录（名称/中英文名/年份/厂商/来源/类型/驱动状态/显示/ROM 统计/审计结果/`detail` JSON）。
+- `machines`：机台一行一记录（名称/中英文名/年份/厂商/来源/类型/驱动状态/显示/ROM 统计/校验结果/`detail` JSON）。
 - `dats(romset, kind, body)`：mameinfo / command / gameinit / story / sysinfo / history / scores。
 - `sw_history(list, name, body)`：history.xml 软件条目。
 - `favorites(name, added_at)`、`cn(name, loc)`、`plays(name, count, last_at)`、`rating(name, score)`、`meta(k, v)`。
@@ -120,21 +119,20 @@ docs/
 | --- | --- | --- |
 | GET | `/api/state` | 全局状态：配置、构建号、机台数、进度、运行中进程、上次退出 |
 | GET | `/api/games?folder=&q=&mt=&rt=&ds=&ct=&me=&st=&chd=&sort=&asc=&offset=&limit=` | 分页查询（带 `total`） |
-| GET | `/api/game/{name}` | 机台详情（含 ROM/CHD/设备/显示/审计） |
+| GET | `/api/game/{name}` | 机台详情（含 ROM/CHD/设备/显示/校验） |
 | GET | `/api/game/{name}/info` | 资料文本（history/mameinfo/command/…） |
 | GET | `/api/game/{name}/art` | 可用图集种类与数量 |
 | GET | `/api/art/{kind}/{name}[/{idx}]` | 图片/视频字节 |
 | GET | `/api/folders` | 文件夹树（含计数、收藏名单） |
 | POST | `/api/run` `{name, opts}` | 启动 MAME（累计游玩次数） |
 | POST | `/api/stop` | 结束当前 MAME 进程 |
-| POST | `/api/audit` | 重新审计 ROM |
+| POST | `/api/audit` | 重新校验 ROM |
 | GET/POST | `/api/ini` | 读取 / 批量保存 mame.ini 选项 |
 | GET | `/api/fs?path=` | 目录浏览（目录选择器用） |
 | GET/POST | `/api/settings` | 读取 / 保存配置 |
 | POST | `/api/favorite` `{name, add}` | 收藏 / 取消 |
 | GET | `/api/random?folder=` | 随机机台（Hero 卡片，按好玩度加权，返回 `{name, score}`） |
 | POST | `/api/random/rate` `{name, delta}` | 好玩度 ±1（clamp 到 -10..10） |
-| GET | `/api/export?...&asc=lst\|loc\|dat` | 导出列表 |
 | GET | `/api/ips/{name}` / POST `/api/ips/apply` | IPS 补丁列表 / 应用 |
 
 ## 未覆盖 / 后续
@@ -142,4 +140,4 @@ docs/
 - M1 播放器（依赖外部 `m1.exe`）未集成，仅保留字段说明。
 - 软件列表（softwarelist）浏览：已保存 `softwarelists`/`slots`，尚未实现软件条目浏览与选择启动（高级启动可手工填软件名）。
 - 视频预览（`video/` 目录 mp4）未做 Range 请求，前端暂未内嵌播放。
-- 7z ROM 审计：当前只索引 `*.zip`。
+- 7z ROM 校验：当前只索引 `*.zip`。

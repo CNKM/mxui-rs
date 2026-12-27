@@ -586,7 +586,15 @@ fn main() {
                 println!("opened in app window: {} (chromium={})", b.exe.display(), b.chromium);
                 if b.chromium {
                     let host_hint = format!("127.0.0.1:{}", port);
-                    app_window = browser::center_app_window("MXUI", &host_hint, &before);
+                    let saved = {
+                        let c = st.cfg.read().unwrap();
+                        if c.win_w > 0 && c.win_h > 0 {
+                            Some((c.win_x, c.win_y, c.win_w, c.win_h))
+                        } else {
+                            None
+                        }
+                    };
+                    app_window = browser::center_app_window("MXUI", &host_hint, &before, saved);
                 }
             }
             None => {
@@ -597,11 +605,28 @@ fn main() {
     }
     // exit once the app window has been closed (so the server doesn't linger in the background)
     if let Some(hwnd) = app_window {
+        // track the window's position/size while it lives; on close write it to config so the
+        // next start restores the same geometry
+        let mut last_rect: Option<(i32, i32, i32, i32)> = None;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(std::time::Duration::from_millis(250));
             if !browser::is_window_alive(hwnd) {
+                if let Some((x, y, w, h)) = last_rect {
+                    let mut c = st.cfg.write().unwrap();
+                    c.win_x = x;
+                    c.win_y = y;
+                    c.win_w = w;
+                    c.win_h = h;
+                    let _ = config::save(&c);
+                }
                 let _ = run::kill_running(&st.run);
                 return;
+            }
+            if let Some(r) = browser::window_rect(hwnd) {
+                // skip minimised / transient rects (a minimised window sits at -32000)
+                if r.2 >= 300 && r.3 >= 200 && r.0 > -20000 && r.1 > -20000 {
+                    last_rect = Some(r);
+                }
             }
         }
     }

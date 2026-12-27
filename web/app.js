@@ -113,7 +113,7 @@ const STAGE_LABEL = {
   'db-import': '正在写入 SQLite 数据库',
   dats: '正在导入 DAT 资料',
   'roms-index': '正在索引 ROM 压缩包',
-  audit: '正在审计 ROM',
+  audit: '正在校验 ROM',
   compact: '正在整理数据库（VACUUM）',
 };
 
@@ -188,6 +188,15 @@ async function pollState() {
       S.busy = st.busy;
       if (!st.busy && !first) { await loadFolders(); reloadList(); loadHero(); }
     }
+    // ROM 校验结束：弹出结果汇总并刷新计数
+    if (st.audit_at && S.auditAt !== undefined && st.audit_at !== S.auditAt) {
+      const sm = st.audit_summary;
+      if (sm) {
+        toast('ROM 校验完成', `可运行 ${fmtNum(sm.available)} 台 / ${fmtNum(sm.machines)} 台 · ROM 完整 ${fmtNum(sm.roms_good)}/${fmtNum(sm.roms_total)} · 缺 ROM ${fmtNum(sm.missing)} 台 · 坏 ROM ${fmtNum(sm.bad)} 台`, 'ok');
+      }
+      await loadFolders(); reloadList(); loadHero();
+    }
+    if (st.audit_at) S.auditAt = st.audit_at;
     if (first) {
       $('#rail-count').textContent = fmtNum(st.machine_count) + ' 台';
       $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
@@ -489,7 +498,7 @@ function driverDot(ds) {
 function romBadge(r) {
   const good = r.rg, total = r.r0, bad = r.rb;
   const missing = Math.max(0, total - good - bad);
-  if (!r.au) return `<span class="badge" title="未审计">ROM ?/${total}</span>`;
+  if (!r.au) return `<span class="badge" title="未校验">ROM ?/${total}</span>`;
   if (bad === 0 && missing === 0) return `<span class="badge ok" title="ROM 完整">ROM ${good}/${total}</span>`;
   if (bad > 0) return `<span class="badge bad" title="CRC 不匹配 ${bad}">ROM ${good}/${total} ⚠${bad}</span>`;
   return `<span class="badge warn" title="缺少 ${missing} 个">ROM ${good}/${total}</span>`;
@@ -742,7 +751,6 @@ function renderDetail() {
     <button class="btn primary" id="d-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>${L('开始游戏', 'Play')}</button>
     <button class="btn ghost icon-only" id="d-adv" title="高级启动（存档/录像/参数）">⚙</button>
     <button class="btn ghost icon-only" id="d-ips" title="IPS 补丁">✦</button>
-    <button class="btn ghost icon-only" id="d-export-one" title="导出此机台信息">⤓</button>
   </div>
   <div class="d-tabs">
     ${tabBtn('art', '图集')}${tabBtn('overview', '概览')}${tabBtn('info', '资料')}${tabBtn('roms', 'ROM')}${tabBtn('details', '详情')}
@@ -755,7 +763,6 @@ function renderDetail() {
   $('#d-play').addEventListener('click', () => runMachine(d.name));
   $('#d-adv').addEventListener('click', () => openRunAdvance(d.name));
   $('#d-ips').addEventListener('click', () => openIps(d.name));
-  $('#d-export-one').addEventListener('click', () => openExport(d.name));
   $$('.d-tab', $('#detail-inner')).forEach((b) => b.addEventListener('click', () => { S.detailTab = b.dataset.tab; $$('.d-tab', $('#detail-inner')).forEach((x) => x.classList.toggle('active', x === b)); renderDetailBody(); }));
   renderDetailBody();
 }
@@ -776,7 +783,7 @@ function renderDetailBody() {
     const history = info.history || '';
     const mi = info.mameinfo || '';
     let html = `<div class="tiles">
-      <div class="tile ${a.available ? 'ok' : 'bad'}"><div class="k">ROM 状态</div><div class="v">${a.roms_good}/${a.roms_total} <small>${a.roms_bad ? '· 坏 ' + a.roms_bad : ''}${a.audited ? '' : '· 未审计'}</small></div></div>
+      <div class="tile ${a.available ? 'ok' : 'bad'}"><div class="k">ROM 状态</div><div class="v">${a.roms_good}/${a.roms_total} <small>${a.roms_bad ? '· 坏 ' + a.roms_bad : ''}${a.audited ? '' : '· 未校验'}</small></div></div>
       <div class="tile ${a.chds_total ? (a.chds_good >= a.chds_total ? 'ok' : 'warn') : ''}"><div class="k">CHD 硬盘</div><div class="v">${a.chds_total ? `${a.chds_good}/${a.chds_total}` : '—'} <small>${a.chds_total ? '' : '无'}</small></div></div>
       <div class="tile"><div class="k">玩家 / 声道</div><div class="v">${d.players || '—'}P <small>· ${d.channels || 0} ch</small></div></div>
       <div class="tile"><div class="k">显示</div><div class="v">${disp ? `${disp.width}×${disp.height}` : '—'} <small>${disp && disp.refresh ? '@ ' + Number(disp.refresh).toFixed(2) + 'Hz' : ''}</small></div></div>
@@ -998,38 +1005,6 @@ async function openIps(name) {
   });
 }
 
-/* ---------------- export ---------------- */
-function openExport(name) {
-  const html = `
-  <div class="modal-head"><h3>导出列表${name ? ' · ' + esc(name) : ''}</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
-  <div class="modal-body">
-    <div class="form-row"><div class="fl">导出格式<small>当前文件夹 + 搜索 + 筛选条件</small></div>
-      <select id="ex-fmt"><option value="lst">纯 ROM 名列表 (.lst)</option><option value="loc">ROM 名 + 中文名 (.lst)</option><option value="dat">ClrMamePro XML (.dat)</option></select></div>
-    <div class="muted" style="margin-top:8px">${name ? '单个机台导出将使用其 ROM 名。' : '将导出当前筛选结果（最多 200000 条）。'}</div>
-  </div>
-  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">取消</button><button class="btn primary" id="ex-go">下载</button></div>`;
-  const m = openModal(html);
-  m.querySelector('#ex-go').addEventListener('click', () => {
-    const fmt = m.querySelector('#ex-fmt').value;
-    let url;
-    if (name) {
-      url = `/api/export?name=${encodeURIComponent(name)}&asc=${fmt}`;
-    } else {
-      const p = new URLSearchParams();
-      p.set('folder', S.folder);
-      if (S.q.trim()) p.set('q', S.q.trim());
-      p.set('mt', S.filters.mt); p.set('rt', S.filters.rt); p.set('ds', S.filters.ds); p.set('ct', S.filters.ct);
-      p.set('me', S.filters.me); p.set('st', S.filters.st); p.set('chd', S.filters.chd);
-      p.set('asc', fmt);
-      url = '/api/export?' + p.toString();
-    }
-    const a = document.createElement('a');
-    a.href = url; a.download = '';
-    document.body.appendChild(a); a.click(); a.remove();
-    closeModal();
-  });
-}
-
 /* ---------------- settings ---------------- */
 $('#btn-settings').addEventListener('click', () => openSettings());
 async function openSettings(tab = 'general') {
@@ -1071,7 +1046,7 @@ async function openSettings(tab = 'general') {
       <div class="form-row"><div class="fl">界面语言<small>文件夹分类名称切换</small></div><select id="st-lang"><option value="zh">简体中文</option><option value="en">English</option></select></div>
       <div class="form-row"><div class="fl">默认视图</div><select id="st-view"><option value="list">列表</option><option value="grid">封面网格</option></select></div>
       <div class="form-row"><div class="fl">隐藏 MAME 控制台窗口</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
-      <div class="form-row"><div class="fl">启动后自动审计 ROM<small>扫描 rompath 下 zip 并校验 CRC</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
+      <div class="form-row"><div class="fl">启动后自动校验 ROM<small>扫描 rompath 下 zip 并校验 CRC</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
       <div class="form-row"><div class="fl">MAME 附加参数<small>每次启动都会附加，如 -skip_gameinfo -nothrottle</small></div><input id="st-extra" type="text" value="${esc(draft.extra_args || '')}"></div>`;
       body.querySelector('#st-lang').value = draft.lang || 'zh';
       body.querySelector('#st-view').value = draft.view || 'list';
@@ -1081,8 +1056,8 @@ async function openSettings(tab = 'general') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">MAME 目录<small>包含 mame.exe / mame.ini / roms / dats 的目录</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="浏览文件夹…">浏览</button></div></div>
       <div class="form-row"><div class="fl">MAME 可执行文件<small>相对 MAME 目录或绝对路径</small></div><input id="st-mameexe" type="text" value="${esc(draft.mame_exe || 'mame.exe')}"></div>
-      <div class="form-row"><div class="fl">本机状态<small>${esc(S.info ? `MAME ${S.info.build || '?'} · ${fmtNum(S.info.machine_count)} 台 · 审计 ${S.info.audit_at ? new Date(S.info.audit_at * 1000).toLocaleString() : '未审计'}` : '')}</small></div><div></div></div>
-      <div class="muted" style="margin-top:8px">数据文件：SQLite 位于 <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>。修改 MAME 目录后保存会重建机台索引与审计。</div>`;
+      <div class="form-row"><div class="fl">本机状态<small>${esc(S.info ? `MAME ${S.info.build || '?'} · ${fmtNum(S.info.machine_count)} 台 · 校验 ${S.info.audit_at ? new Date(S.info.audit_at * 1000).toLocaleString() : '未校验'}${S.info.audit_summary ? ' · 可运行 ' + fmtNum(S.info.audit_summary.available) + ' 台' : ''}` : '')}</small></div><div></div></div>
+      <div class="muted" style="margin-top:8px">数据文件：SQLite 位于 <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>。修改 MAME 目录后保存会重建机台索引并重新校验 ROM。</div>`;
       body.querySelector('#st-mamedir-browse').addEventListener('click', () => openDirPicker(body.querySelector('#st-mamedir')));
     } else if (curTab === 'appearance') {
       body.innerHTML = `
@@ -1295,10 +1270,9 @@ const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 
 $('#sort').addEventListener('change', (e) => { S.sort = e.target.value; S.asc = !SORT_DESC.has(S.sort); reloadList(); });
 $('#btn-audit').addEventListener('click', async () => {
   const b = $('#btn-audit'); b.classList.add('spin');
-  try { await api('/api/audit', { method: 'POST' }); toast('已开始重新审计 ROM', '后台扫描 rompath…', 'ok'); pollState(); } catch (e) { toast('审计失败', e.message, 'err'); }
+  try { await api('/api/audit', { method: 'POST' }); toast('已开始重新校验 ROM', '后台扫描 rompath 并校验 CRC…', 'ok'); pollState(); } catch (e) { toast('校验失败', e.message, 'err'); }
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
-$('#btn-export').addEventListener('click', () => openExport(null));
 
 /* ---------------- boot ---------------- */
 (async function boot() {

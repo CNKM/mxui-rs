@@ -319,6 +319,7 @@ pub fn run_audit(
     }
     tx.commit().map_err(|e| e.to_string())?;
     db.set_meta("audit_at", &crate::db::now_secs().to_string());
+    db.refresh_audit_summary();
     Ok(())
 }
 

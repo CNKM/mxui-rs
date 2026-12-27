@@ -92,6 +92,7 @@ async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
         "machine_count": db.machine_count(),
         "machines_at": db.get_meta("machines_at").unwrap_or_default(),
         "audit_at": db.get_meta("audit_at").unwrap_or_default(),
+        "audit_summary": db.get_meta("audit_summary").and_then(|s| serde_json::from_str::<Value>(&s).ok()),
         "dats": {
             "mameinfo": db.dat_count("mameinfo"),
             "command": db.dat_count("command"),
@@ -131,7 +132,6 @@ struct GamesParams {
     offset: Option<i64>,
     limit: Option<i64>,
     total: Option<i64>,
-    name: Option<String>,
 }
 
 async fn api_games(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Response {
@@ -668,8 +668,16 @@ async fn api_settings_get(State(st): State<Arc<AppState>>) -> Json<Value> {
     Json(json!(cfg))
 }
 
-async fn api_settings_set(State(st): State<Arc<AppState>>, Json(newcfg): Json<Config>) -> Response {
+async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Json<Config>) -> Response {
     let old_dir = st.cfg.read().unwrap().mame_dir.clone();
+    // window geometry is owned by the shell (written when the app window closes) — keep it
+    {
+        let c = st.cfg.read().unwrap();
+        newcfg.win_x = c.win_x;
+        newcfg.win_y = c.win_y;
+        newcfg.win_w = c.win_w;
+        newcfg.win_h = c.win_h;
+    }
     {
         let mut c = st.cfg.write().unwrap();
         *c = newcfg.clone();
@@ -717,81 +725,6 @@ async fn api_random_rate(State(st): State<Arc<AppState>>, Json(b): Json<RateBody
         Ok(score) => Json(json!({ "ok": true, "score": score })).into_response(),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
-}
-
-async fn api_export(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Response {
-    let folder = p.folder.clone().unwrap_or_else(|| "all".into());
-    let mut q = GamesQuery {
-        folder: folder.clone(),
-        q: p.q.clone().unwrap_or_default(),
-        mt: p.mt,
-        rt: p.rt,
-        ds: p.ds,
-        ct: p.ct,
-        me: p.me,
-        st: p.st,
-        chd: p.chd,
-        sort: "name".into(),
-        asc: true,
-        offset: 0,
-        limit: 1000,
-        total: None,
-        names: p.name.as_ref().map(|n| vec![n.clone()]),
-    };
-    let mut all: Vec<Value> = Vec::new();
-    loop {
-        match st.db.query_games(&q) {
-            Ok((total, rows)) => {
-                let got = rows.len();
-                all.extend(rows);
-                if got == 0 || all.len() as i64 >= total {
-                    break;
-                }
-                q.offset += q.limit;
-                if q.offset > 200000 {
-                    break;
-                }
-            }
-            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
-        }
-    }
-    let fmt = p.asc.clone().unwrap_or_else(|| "lst".into()); // reuse asc field as fmt for export endpoint
-    let mut out = String::new();
-    match fmt.as_str() {
-        "loc" => {
-            for r in &all {
-                let n = r["n"].as_str().unwrap_or("");
-                let l = r["l"].as_str().unwrap_or("");
-                let d = r["d"].as_str().unwrap_or("");
-                out.push_str(&format!("{}\t{}\t{}\r\n", n, if l.is_empty() { d } else { l }, d));
-            }
-        }
-        "dat" => {
-            out.push_str("clrmamepro (\n\tname \"mxui-rs export\"\n)\n\n");
-            for r in &all {
-                let n = r["n"].as_str().unwrap_or("");
-                out.push_str(&format!(
-                    "game (\n\tname \"{}\"\n\tdescription \"{}\"\n\tyear \"{}\"\n\tmanufacturer \"{}\"\n)\n\n",
-                    n,
-                    r["d"].as_str().unwrap_or("").replace('"', "'"),
-                    r["y"].as_str().unwrap_or(""),
-                    r["m"].as_str().unwrap_or("").replace('"', "'")
-                ));
-            }
-        }
-        _ => {
-            for r in &all {
-                out.push_str(r["n"].as_str().unwrap_or(""));
-                out.push_str("\r\n");
-            }
-        }
-    }
-    let fname = format!("export-{}.txt", fmt);
-    Response::builder()
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", fname))
-        .body(Body::from(out))
-        .unwrap()
 }
 
 async fn api_ips_list(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Json<Value> {
@@ -949,7 +882,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/favorite", post(api_favorite))
         .route("/api/random", get(api_random))
         .route("/api/random/rate", post(api_random_rate))
-        .route("/api/export", get(api_export))
         .route("/api/ips/{name}", get(api_ips_list))
         .route("/api/ips/apply", post(api_ips_apply))
         .layer(axum::middleware::from_fn(local_only))
