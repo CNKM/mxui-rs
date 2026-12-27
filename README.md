@@ -1,6 +1,6 @@
 # MXUI·RS
 
-MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
+MAME 的 GUI 外壳：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
 
 界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），**无系统边框**：顶栏即标题栏（按住空白处拖动、双击最大化 / 还原），右上角是自绘的最小化 / 最大化(还原) / 关闭按钮；窗口四角为直角（不做圆角裁剪，页面铺满整窗），四周一圈 1px 主题渐变描边（左上青 → 右下紫，呼应极光背景），四边仍可拖动缩放；任务栏 / Alt-Tab 图标取 exe 内嵌图标。WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置、大小与最大化状态；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 

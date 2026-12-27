@@ -1084,7 +1084,7 @@ async function openSettings(tab = 'general') {
       <div class="about-card">
         <div class="about-brand">
           <span class="about-logo">M</span>
-          <div><div class="about-name">MXUI·RS</div><div class="about-sub">MAME 街机前端 · Rust 后端 + 浏览器界面</div></div>
+          <div><div class="about-name">MXUI·RS</div><div class="about-sub">MAME 的 GUI 外壳 · Rust 后端 + WebView2 界面</div></div>
         </div>
         <div class="about-rows">
           <div class="about-row"><span>版本</span><span class="about-ver"><b class="mono">v${esc(ver)}</b><button type="button" class="upd-badge" id="about-upd" title="检查更新 / 立即更新">检测中…</button></span></div>

@@ -1,7 +1,16 @@
+# MXUI·RS v1.4.2
+
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
+
+## v1.4.2 修正（相对 v1.4.1）
+
+- **说明文字更正**：发布说明、README 与「设置 → 关于」的产品说明统一改为「MAME 的 GUI 外壳」，去掉不准确的「MAME 掌机前端」「面向 MXUI 老用户」等说法。
+
 # MXUI·RS v1.4.1
 
-面向 MXUI 老用户与 MAME 掌机前端（作者 PeerLessSoul）。
-单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）重构建档。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.4.1 修复（相对 v1.4.0）
 
@@ -10,8 +19,8 @@
 
 # MXUI·RS v1.4.0
 
-面向 MXUI 老用户与 MAME 掌机前端（作者 PeerLessSoul）。
-单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）重构建档。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.4.0 新增（相对 v1.3.3）
 
@@ -23,8 +32,8 @@
 
 # MXUI·RS v1.3.3
 
-面向 MXUI 老用户与 MAME 掌机前端（作者 PeerLessSoul）。
-单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）重构建档。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.3.3 调整（相对 v1.3.2）
 
@@ -33,8 +42,8 @@
 
 # MXUI·RS v1.3.2
 
-面向 MXUI 老用户与 MAME 掌机前端（作者 PeerLessSoul）。
-单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）重构建档。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.3.2 调整（相对 v1.3.1）
 
@@ -42,8 +51,8 @@
 
 # MXUI·RS v1.3.1
 
-面向 MXUI 老用户与 MAME 掌机前端（作者 PeerLessSoul）。
-单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）重构建档。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.3.1 修复（相对 v1.3.0）
 
@@ -54,7 +63,7 @@
 
 # MXUI·RS v1.3.0
 
-基于 MXUI 重新构建的 MAME 街机前端（作者 PeerLessSoul）。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
 单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.3.0 变更（相对 v1.2.0）
@@ -71,7 +80,7 @@
 
 # MXUI·RS v1.2.0
 
-基于 MXUI 重新构建的 MAME 街机前端（作者 PeerLessSoul）。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
 单文件可执行：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
 
 ## v1.2.0 变更（相对 v1.1.0）
@@ -91,7 +100,7 @@
 
 # MXUI·RS v1.1.0
 
-基于 MXUI 重新构建的 MAME 街机前端（作者 PeerLessSoul）。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
 单文件可执行：Rust 后端（axum + SQLite）+ 系统默认浏览器应用窗口承载界面。
 
 ## v1.1.0 变更（相对 v1.0.9）
@@ -107,7 +116,7 @@
 
 # MXUI·RS v1.0.9
 
-基于 MXUI 重新构建的 MAME 街机前端（作者 PeerLessSoul）。
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
 单文件可执行：Rust 后端（axum + SQLite）+ 系统默认浏览器应用窗口承载界面。
 
 ## v1.0.9 变更（相对 v1.0.8）
