@@ -49,6 +49,7 @@ const S = {
   detail: null,
   infoTexts: null,
   artKinds: null,
+  selIdx: null,
   detailTab: 'art',
   running: null,
   lastExitAt: 0,
@@ -472,6 +473,15 @@ function updateResultInfo() {
   $('#list-empty').classList.toggle('hidden', !empty);
 }
 
+// keep the row cache bounded: once it grows past the threshold, rows far away from the visible
+// window are dropped (they are simply re-fetched when scrolled back)
+function trimCache(centerIdx) {
+  if (S.cache.size <= 1200) return;
+  const KEEP = 600;
+  for (const i of Array.from(S.cache.keys())) {
+    if (Math.abs(i - centerIdx) > KEEP) S.cache.delete(i);
+  }
+}
 function ensureChunks(from, to, gen) {
   const c0 = Math.max(0, Math.floor(from / CHUNK));
   const c1 = Math.floor(to / CHUNK);
@@ -610,6 +620,7 @@ function doRenderVisible() {
     const start = Math.max(0, Math.floor(st / ROW_H) - 2);
     const end = Math.min(S.total, Math.ceil((st + vh) / ROW_H) + 4);
     ensureChunks(start, Math.min(S.total, end + 120), gen); // prefetch a couple of screens ahead
+    trimCache(Math.floor((st + vh / 2) / ROW_H));
     for (const [i, el] of rowMap) { if (i < start || i >= end) { el.remove(); rowMap.delete(i); } }
     for (let i = start; i < end; i++) {
       const r = S.cache.get(i);
@@ -639,6 +650,7 @@ function doRenderVisible() {
     const b0 = Math.max(0, Math.floor(st / blockH) - 1);
     const b1 = Math.min(totalBlocks, Math.ceil((st + vh) / blockH) + 2);
     ensureChunks(b0 * cols, Math.min(S.total, (b1 + 2) * cols), gen); // prefetch two blocks ahead
+    trimCache(Math.floor(((st + vh / 2) / blockH) * cols));
     const colsSig = cols + '|' + cardW;
     if (listColsSig !== colsSig) { items.innerHTML = ''; gridMap.clear(); listColsSig = colsSig; }
     for (const [b, el] of gridMap) { if (b < b0 || b >= b1) { el.remove(); gridMap.delete(b); } }
@@ -686,6 +698,8 @@ $('#list-wrap').addEventListener('click', (e) => {
   if (!el) return;
   const name = el.dataset.name;
   if (e.target.closest('.gplay')) { runMachine(name); return; }
+  const idx = Number(el.dataset.i);
+  if (Number.isFinite(idx)) S.selIdx = idx;
   selectMachine(name);
 });
 $('#list-wrap').addEventListener('dblclick', (e) => {
@@ -1345,6 +1359,7 @@ function stepSelection(delta) {
   if (S.total == null || S.total === 0) return;
   let idx = -1;
   for (const [i, r] of S.cache) if (r.n === S.selected) { idx = i; break; }
+  if (idx < 0 && Number.isFinite(S.selIdx)) idx = S.selIdx; // selected row may have been evicted from the cache
   if (idx < 0) idx = 0; else idx = Math.max(0, Math.min(S.total - 1, idx + delta));
   const r = S.cache.get(idx);
   const wrap = $('#list-wrap');

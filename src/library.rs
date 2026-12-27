@@ -405,6 +405,9 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
         st.busy.store(false, Ordering::SeqCst);
         if st.pending_rebuild.swap(false, Ordering::SeqCst) {
             ensure_data(st.clone(), false);
+        } else {
+            // warm the art indexes now that the library build is done (and reset the idle janitor)
+            crate::api::spawn_art_warmer(st.clone());
         }
     });
 }

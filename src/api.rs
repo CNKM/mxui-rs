@@ -283,14 +283,9 @@ async fn api_folders(State(st): State<Arc<AppState>>) -> Json<Value> {
     Json(v)
 }
 
-/// Warm the expensive caches (art zip indexes + folder counts) on background threads right
-/// after the server starts, so the first UI requests do not pay for scanning zips / tables.
+/// Warm the folder counts right after the server starts (the art indexes are warmed by
+/// `spawn_art_warmer` once the library build is done, so they do not compete with it).
 pub fn warm_caches(st: Arc<AppState>) {
-    let st_art = st.clone();
-    std::thread::spawn(move || {
-        let art = st_art.art.read().unwrap();
-        art.warm_all();
-    });
     let mame_dir = st.cfg.read().unwrap().dir();
     let key = folders_key(&st, &mame_dir);
     let cached = st.folders_cache.lock().unwrap().as_ref().map(|(k, _)| k.clone());
@@ -298,6 +293,49 @@ pub fn warm_caches(st: Arc<AppState>) {
         let v = build_folders(&st, &mame_dir);
         *st.folders_cache.lock().unwrap() = Some((key, v));
     }
+}
+
+/// Warm the art indexes one at a time on a background thread, but only after the library build
+/// has finished (a running build is not disturbed; a rebuild stops the warm loop and the
+/// completion handler starts a fresh one). The thread then stays as a janitor that drops
+/// indexes idle for `IDLE_EVICT`.
+pub fn spawn_art_warmer(st: Arc<AppState>) {
+    let gen = st.art_warm_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        // wait for the initial build (listxml import / audit) to finish first
+        loop {
+            if st.art_warm_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if !st.busy.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        const ORDER: &[&str] = &[
+            "icon", "snap", "title", "flyer", "cabinet", "marquee", "cpanel", "cover", "pcb", "logo", "score", "versus",
+            "gameover", "select", "artpreview", "howto", "end", "boss",
+        ];
+        for k in ORDER {
+            if st.art_warm_gen.load(Ordering::SeqCst) != gen || st.busy.load(Ordering::Relaxed) {
+                break;
+            }
+            {
+                let art = st.art.read().unwrap();
+                art.warm(k);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        // janitor: drop art indexes that have been idle for a while
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            if st.art_warm_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let art = st.art.read().unwrap();
+            art.evict_idle(None);
+        }
+    });
 }
 
 fn top_counts(m: HashMap<String, i64>, limit: usize) -> Vec<(String, i64)> {
@@ -742,6 +780,7 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
     if path_changed {
         st.reset_mame_context();
         crate::ensure_data(st.clone(), false);
+        spawn_art_warmer(st.clone());
     }
     Json(json!({ "ok": true })).into_response()
 }

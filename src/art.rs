@@ -2,8 +2,15 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use zip::ZipArchive;
+
+/// An art index that has not been touched for this long is dropped (its zip handles and entry
+/// map are released); the next request for that kind simply builds it again.
+const IDLE_EVICT: Duration = Duration::from_secs(600);
+/// At most this many indexes are built at the same time (startup warm + first requests).
+const MAX_BUILDS: usize = 2;
 
 pub const KINDS: &[&str] = &[
     "snap", "title", "icon", "flyer", "cabinet", "marquee", "cpanel", "pcb", "cover", "end", "boss",
@@ -66,15 +73,28 @@ struct KindIndex {
     dirs: Vec<PathBuf>,
 }
 
+struct CachedKind {
+    index: Arc<KindIndex>,
+    last_used: Instant,
+}
+
 pub struct ArtStore {
     mame_dir: PathBuf,
     overrides: HashMap<String, String>,
-    kinds: Mutex<HashMap<String, Arc<KindIndex>>>,
+    kinds: Mutex<HashMap<String, CachedKind>>,
+    building: Mutex<usize>,
+    build_cv: Condvar,
 }
 
 impl ArtStore {
     pub fn new(mame_dir: PathBuf, overrides: HashMap<String, String>) -> Self {
-        ArtStore { mame_dir, overrides, kinds: Mutex::new(HashMap::new()) }
+        ArtStore {
+            mame_dir,
+            overrides,
+            kinds: Mutex::new(HashMap::new()),
+            building: Mutex::new(0),
+            build_cv: Condvar::new(),
+        }
     }
 
     fn build(&self, kind: &str) -> Arc<KindIndex> {
@@ -142,38 +162,51 @@ impl ArtStore {
     }
 
     fn index(&self, kind: &str) -> Option<Arc<KindIndex>> {
-        if let Ok(g) = self.kinds.lock() {
-            if let Some(k) = g.get(kind) {
-                return Some(k.clone());
+        if let Ok(mut g) = self.kinds.lock() {
+            if let Some(c) = g.get_mut(kind) {
+                c.last_used = Instant::now();
+                return Some(c.index.clone());
             }
         }
-        // Build without holding the registry lock so other kinds stay usable.
+        // Build without holding the registry lock so other kinds stay usable, but never more
+        // than MAX_BUILDS at once (the warm thread and first requests share the same slots).
+        {
+            let mut n = self.building.lock().ok()?;
+            while *n >= MAX_BUILDS {
+                n = self.build_cv.wait(n).ok()?;
+            }
+            *n += 1;
+        }
         let built = self.build(kind);
+        if let Ok(mut n) = self.building.lock() {
+            *n = n.saturating_sub(1);
+        }
+        self.build_cv.notify_one();
         if let Ok(mut g) = self.kinds.lock() {
-            let e = g.entry(kind.to_string()).or_insert_with(|| built.clone());
-            return Some(e.clone());
+            let now = Instant::now();
+            g.retain(|_, c| now.duration_since(c.last_used) < IDLE_EVICT);
+            let e = g.entry(kind.to_string()).or_insert_with(|| CachedKind { index: built.clone(), last_used: now });
+            e.last_used = now;
+            return Some(e.index.clone());
         }
         Some(built)
     }
 
-    /// Build every art index ahead of time (called on a background thread at startup) so the
-    /// first detail/art request does not pay for scanning the (multi-GB) zip central directories.
-    pub fn warm_all(&self) {
-        let kinds: Vec<&'static str> = KINDS.iter().copied().filter(|k| *k != "video").collect();
-        let queue: Mutex<Vec<&'static str>> = Mutex::new(kinds);
-        std::thread::scope(|s| {
-            for _ in 0..3 {
-                s.spawn(|| loop {
-                    let next = { queue.lock().ok().and_then(|mut q| q.pop()) };
-                    match next {
-                        Some(k) => {
-                            let _ = self.index(k);
-                        }
-                        None => break,
-                    }
-                });
-            }
-        });
+    /// Build one art index ahead of time (used by the background warm thread after the library
+    /// build has finished; harmless when the index is already cached).
+    pub fn warm(&self, kind: &str) {
+        if is_kind(kind) {
+            let _ = self.index(kind);
+        }
+    }
+
+    /// Drop indexes that have not been touched for IDLE_EVICT (keeps zip handles / entry maps
+    /// from staying around for the whole session).
+    pub fn evict_idle(&self, keep: Option<&str>) {
+        if let Ok(mut g) = self.kinds.lock() {
+            let now = Instant::now();
+            g.retain(|k, c| Some(k.as_str()) == keep || now.duration_since(c.last_used) < IDLE_EVICT);
+        }
     }
 
     fn candidates(machine: &str, idx: u32) -> Vec<String> {

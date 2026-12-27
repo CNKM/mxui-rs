@@ -94,7 +94,7 @@ docs/
 - **技术栈**：Rust 后端（axum + SQLite，rusqlite bundled）+ WebView2 原生窗口（wry + tao），前端是内嵌进 exe 的 HTML/CSS/JS（rust-embed）。
 - **窗口**：去掉系统标题栏、边框与投影（WS_POPUP + 透明窗口），页面顶栏即标题栏（拖动 / 双击最大化），右上角自绘最小化 / 最大化(还原) / 关闭按钮经 WebView2 IPC 控制窗口，四边仍可拖动缩放；四周一圈 1px 主题渐变描边（`body.has-ipc::after`，左上青 → 右下紫）+ 1px 暗色内描边与柔和内阴影；面板距窗口边 4–6px、面板圆角 12px（列表 / 卡片 9px，小控件 7px）。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。
 - **只监听本机**：HTTP 服务只绑 `127.0.0.1`，并拒绝非本机 Host / 外站 Origin 的请求。
-- **性能**：ROM 压缩包索引直接读中央目录并与 listxml / DAT 导入并行；全量重建批量写入（关闭 WAL/fsync、256MB 页缓存）；DAT 按主键排序写入；ROM 校验零拷贝反序列化；SQLite 开启 `mmap_size=512MB` + 大页缓存；文件夹计数单遍扫描聚合 + 后台预热；美术 zip 索引后台预热；前端首屏取 300 条并预取两屏，分页带 `total` 跳过重复 `COUNT(*)`。
+- **性能**：ROM 压缩包索引直接读中央目录并与 listxml / DAT 导入并行；全量重建批量写入（关闭 WAL/fsync、256MB 页缓存）；DAT 按主键排序写入；ROM 校验零拷贝反序列化；SQLite 开启 `mmap_size=512MB` + 大页缓存；文件夹计数单遍扫描聚合 + 后台预热；美术 zip 索引后台预热；前端首屏取 300 条并预取两屏，分页带 `total` 跳过重复 `COUNT(*)`。 图集索引按需构建（建库完成后再单线程预热，10 分钟空闲自动淘汰）；列表分页只按本页机台名查询游玩次数 / 好玩度；随机精选为单遍流式加权抽样；前端行缓存只保留可视窗口附近的行。
 - **资料 DAT**：`mameinfo.dat`、`messinfo.dat`、`command.dat`、`gameinit.dat`、`story.dat`、`sysinfo.dat`、`history.xml`、`scores3.htm`、`mame_cn.lst`（中文名，GBK/UTF‑8）自动导入；按文件签名增量重建。
 - **图片/视频**：`icons/icons.zip`（`<romset>.ico`）、`snap/snap.zip`、`titles/titles.zip`、`snap/<romset>/0000.png` 及 `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` 目录；zip 内存索引 + 按需读取。
 

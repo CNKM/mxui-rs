@@ -143,6 +143,7 @@ fn main() {
         started: db::now_secs(),
         folders_cache: Mutex::new(None),
         update: Mutex::new(Default::default()),
+        art_warm_gen: std::sync::atomic::AtomicU64::new(0),
     });
     // check GitHub for a newer release in the background (the UI polls /api/update)
     update::spawn_check(st.clone());

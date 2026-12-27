@@ -746,21 +746,12 @@ impl Db {
         for r in rows {
             out.push(r.map_err(|e| e.to_string())?);
         }
-        // attach per-machine play count + vote so list rows can show them as badges
-        let plays: HashMap<String, i64> = c
-            .prepare("SELECT name, count FROM plays")
-            .and_then(|mut st| {
-                let it = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-                Ok(it.flatten().collect())
-            })
-            .unwrap_or_default();
-        let ratings: HashMap<String, i64> = c
-            .prepare("SELECT name, score FROM rating")
-            .and_then(|mut st| {
-                let it = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-                Ok(it.flatten().collect())
-            })
-            .unwrap_or_default();
+        // attach per-machine play count + vote so list rows can show them as badges; only the
+        // names on this page are looked up (no full-table reads per page)
+        let page_names: Vec<String> =
+            out.iter().filter_map(|v| v.get("n").and_then(|x| x.as_str()).map(|s| s.to_string())).collect();
+        let plays = load_name_i64(&c, "plays", "count", &page_names);
+        let ratings = load_name_i64(&c, "rating", "score", &page_names);
         for v in out.iter_mut() {
             if let (Some(n), Some(o)) = (v.get("n").and_then(|x| x.as_str()).map(|s| s.to_string()), v.as_object_mut()) {
                 o.insert("pc".into(), json!(plays.get(&n).copied().unwrap_or(0)));
@@ -872,26 +863,12 @@ impl Db {
         }
         // Weighted random pick by 好玩度 (-10..10, default 0, may be negative): weight = 2^(score/2),
         // so 0 has weight 1, every +2 points doubles the chance and every -2 halves it.
-        let names: Vec<String> = {
-            let mut st = c.prepare(&format!("SELECT name {}", base)).ok()?;
-            let it = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
-            it.filter_map(|r| r.ok()).collect()
-        };
-        if names.is_empty() {
-            return None;
-        }
-        let mut ratings: HashMap<String, i64> = HashMap::new();
-        if let Ok(mut vs) = c.prepare("SELECT name, score FROM rating") {
-            if let Ok(it) = vs.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-                for row in it.flatten() {
-                    ratings.insert(row.0, row.1);
-                }
-            }
-        }
-        weighted_pick(&names, &ratings)
+        let ratings = load_ratings(&c);
+        let mut st = c.prepare(&format!("SELECT name {}", base)).ok()?;
+        let it = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
+        weighted_pick_stream(it.flatten(), &ratings)
     }
 
-    /// 好玩度 score of a machine (-10..=10, default 0; may be negative).
     /// Weighted random pick among the machines matching the list query (folder + search text +
     /// filters) — the hero card and the toolbar 随机 button follow what's on screen.
     pub fn random_machine_in(&self, q: &GamesQuery) -> Option<String> {
@@ -902,25 +879,11 @@ impl Db {
         } else {
             format!(" WHERE {}", where_sql.join(" AND "))
         };
+        let ratings = load_ratings(&c);
         let mut st = c.prepare(&format!("SELECT name FROM machines{}", where_clause)).ok()?;
         let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        let names: Vec<String> = st
-            .query_map(params_ref.as_slice(), |r| r.get::<_, String>(0))
-            .ok()?
-            .filter_map(|r| r.ok())
-            .collect();
-        if names.is_empty() {
-            return None;
-        }
-        let mut ratings: HashMap<String, i64> = HashMap::new();
-        if let Ok(mut vs) = c.prepare("SELECT name, score FROM rating") {
-            if let Ok(it) = vs.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-                for row in it.flatten() {
-                    ratings.insert(row.0, row.1);
-                }
-            }
-        }
-        weighted_pick(&names, &ratings)
+        let it = st.query_map(params_ref.as_slice(), |r| r.get::<_, String>(0)).ok()?;
+        weighted_pick_stream(it.flatten(), &ratings)
     }
 
     pub fn rating(&self, name: &str) -> i64 {
@@ -1195,32 +1158,70 @@ fn build_where(q: &GamesQuery) -> (Vec<String>, Vec<String>) {
     (where_sql, args)
 }
 
-/// Weighted random pick: weight = 2^(score/2) (0 -> 1, every +2 doubles, every -2 halves).
-fn weighted_pick(names: &[String], ratings: &HashMap<String, i64>) -> Option<String> {
-    if names.is_empty() {
-        return None;
+/// Small deterministic PRNG seeded from the clock (xorshift-free splitmix64).
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn from_time() -> Self {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+        SplitMix64(nanos ^ (now_secs() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
-    let weight = |name: &str| -> f64 {
-        let score = ratings.get(name).copied().unwrap_or(0);
-        2f64.powf(score as f64 / 2.0)
-    };
-    let total: f64 = names.iter().map(|nm| weight(nm)).sum();
-    if total <= 0.0 {
-        return names.first().cloned();
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    let mut z = nanos ^ (now_secs() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    let r = (z as f64 / u64::MAX as f64) * total;
-    let mut acc = 0.0;
-    for nm in names {
-        acc += weight(nm);
-        if r <= acc {
-            return Some(nm.clone());
+    /// uniform in (0, 1)
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+}
+
+/// Weighted random pick over a stream of names (single pass, no name vector): weight =
+/// 2^(score/2) (0 -> 1, every +2 doubles, every -2 halves). Exponential race / Gumbel-max:
+/// argmax_i (-ln(u_i) / w_i) is distributed exactly like the weighted pick.
+fn weighted_pick_stream<I: Iterator<Item = String>>(names: I, ratings: &HashMap<String, i64>) -> Option<String> {
+    let mut rng = SplitMix64::from_time();
+    let mut best: Option<(String, f64)> = None;
+    for name in names {
+        let score = ratings.get(&name).copied().unwrap_or(0);
+        let w = 2f64.powf(score as f64 / 2.0);
+        let key = -rng.next_f64().ln() / w;
+        if best.as_ref().map_or(true, |(_, k)| key > *k) {
+            best = Some((name, key));
         }
     }
-    names.last().cloned()
+    best.map(|(n, _)| n)
+}
+
+/// Ratings table (only machines the user actually rated — small), loaded once per pick.
+fn load_ratings(c: &rusqlite::Connection) -> HashMap<String, i64> {
+    let mut ratings: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut vs) = c.prepare("SELECT name, score FROM rating") {
+        if let Ok(it) = vs.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            for row in it.flatten() {
+                ratings.insert(row.0, row.1);
+            }
+        }
+    }
+    ratings
+}
+
+/// `SELECT name, <col> FROM <table> WHERE name IN (…)` for one page of names (chunked to stay
+/// under SQLite's variable limit); avoids reading the whole plays / rating tables per page.
+fn load_name_i64(c: &rusqlite::Connection, table: &str, col: &str, names: &[String]) -> HashMap<String, i64> {
+    let mut out: HashMap<String, i64> = HashMap::new();
+    for chunk in names.chunks(400) {
+        let ph = vec!["?"; chunk.len()].join(",");
+        let sql = format!("SELECT name, {} FROM {} WHERE name IN ({})", col, table, ph);
+        let Ok(mut st) = c.prepare(&sql) else { continue };
+        let params: Vec<&dyn rusqlite::ToSql> = chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        if let Ok(it) = st.query_map(params.as_slice(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            for (n, v) in it.flatten() {
+                out.insert(n, v);
+            }
+        };
+    }
+    out
 }

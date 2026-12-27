@@ -28,6 +28,8 @@ pub struct AppState {
     pub started: i64,
     pub folders_cache: Mutex<Option<(String, serde_json::Value)>>,
     pub update: Mutex<crate::update::UpdateState>,
+    /// bumped whenever a new art warm thread is started (older ones exit)
+    pub art_warm_gen: std::sync::atomic::AtomicU64,
 }
 
 impl AppState {
