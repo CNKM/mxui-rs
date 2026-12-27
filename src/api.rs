@@ -705,9 +705,40 @@ async fn api_favorite(State(st): State<Arc<AppState>>, Json(b): Json<FavBody>) -
     }
 }
 
-async fn api_random(State(st): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
-    let folder = q.get("folder").cloned().unwrap_or_else(|| "all".into());
-    let name = st.db.random_machine(&folder);
+async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Json<Value> {
+    let folder = p.folder.clone().unwrap_or_else(|| "all".into());
+    let text = p.q.clone().unwrap_or_default();
+    let has_filters = p.mt.is_some()
+        || p.rt.is_some()
+        || p.ds.is_some()
+        || p.ct.is_some()
+        || p.me.is_some()
+        || p.st.is_some()
+        || p.chd.is_some();
+    // with a search text or filters the pick follows the list (same WHERE as /api/games);
+    // plain hero mode (folder only) keeps the curated playable-machine pick
+    let name = if !text.trim().is_empty() || has_filters {
+        let q = GamesQuery {
+            folder: folder.clone(),
+            q: text,
+            mt: p.mt,
+            rt: p.rt,
+            ds: p.ds,
+            ct: p.ct,
+            me: p.me,
+            st: p.st,
+            chd: p.chd,
+            sort: String::new(),
+            asc: true,
+            offset: 0,
+            limit: 1,
+            total: None,
+            names: None,
+        };
+        st.db.random_machine_in(&q)
+    } else {
+        st.db.random_machine(&folder)
+    };
     let score = name.as_deref().map(|n| st.db.rating(n)).unwrap_or(0);
     Json(json!({ "name": name, "score": score }))
 }

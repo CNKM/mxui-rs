@@ -616,162 +616,7 @@ impl Db {
 
     pub fn query_games(&self, q: &GamesQuery) -> Result<(i64, Vec<Value>), String> {
         let c = self.conn().map_err(|e| e.to_string())?;
-        let mut where_sql: Vec<String> = Vec::new();
-        let mut args: Vec<String> = Vec::new();
-
-        // folder
-        let folder = q.folder.as_str();
-        if let Some(rest) = folder.strip_prefix("manufacturer:") {
-            where_sql.push("manufacturer = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("source:") {
-            where_sql.push("sourcefile LIKE ? ESCAPE '\\'".into());
-            args.push(format!("{}/%", rest.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
-        } else if let Some(rest) = folder.strip_prefix("year:") {
-            where_sql.push("year = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("player:") {
-            where_sql.push("players = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("display:") {
-            where_sql.push("disp_type = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("rotate:") {
-            where_sql.push("disp_rotate = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("res:") {
-            if let Some((w, h)) = rest.split_once('x') {
-                where_sql.push("disp_w = ? AND disp_h = ?".into());
-                args.push(w.to_string());
-                args.push(h.to_string());
-            }
-        } else if let Some(rest) = folder.strip_prefix("refresh:") {
-            where_sql.push("CAST(refresh + 0.5 AS INTEGER) = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("channel:") {
-            where_sql.push("channels = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("ctrl:") {
-            where_sql.push("ctrl LIKE ?".into());
-            args.push(format!("%,{},%", rest));
-        } else if let Some(rest) = folder.strip_prefix("cpu:") {
-            where_sql.push("cpus LIKE ?".into());
-            args.push(format!("%;{};%", rest));
-        } else if let Some(rest) = folder.strip_prefix("type:") {
-            where_sql.push("mtype = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("dump:") {
-            where_sql.push("drv_status = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("clone:") {
-            if rest == "original" {
-                where_sql.push("cloneof = ''".into());
-            } else {
-                where_sql.push("cloneof <> ''".into());
-            }
-        } else {
-            match folder {
-                "all" | "" => {}
-                "favorite" => where_sql.push("name IN (SELECT name FROM favorites)".into()),
-                "available" => where_sql.push("available = 1".into()),
-                "unavailable" => where_sql.push("available = 0".into()),
-                "bios" => where_sql.push("isbios = 1".into()),
-                "chd" => where_sql.push("has_chd = 1".into()),
-                "software" => where_sql.push("has_sw = 1".into()),
-                "savestate" => where_sql.push("savestate >= 1".into()),
-                "mechanical" => where_sql.push("ismechanical = 1".into()),
-                "sample" => where_sql.push("has_sample = 1".into()),
-                "device" => where_sql.push("isdevice = 1".into()),
-                "original" => where_sql.push("cloneof = ''".into()),
-                "clone" => where_sql.push("cloneof <> ''".into()),
-                _ => {}
-            }
-        }
-        if let Some(names) = &q.names {
-            if names.is_empty() {
-                where_sql.push("0".into());
-            } else {
-                let ph: Vec<&str> = names.iter().map(|_| "?").collect();
-                where_sql.push(format!("name IN ({})", ph.join(",")));
-                for n in names {
-                    args.push(n.clone());
-                }
-            }
-        }
-
-        // filters
-        let mt = q.mt.unwrap_or(15);
-        if mt != 15 {
-            let mut v: Vec<String> = Vec::new();
-            for i in 0..4 {
-                if mt & (1 << i) != 0 {
-                    v.push(i.to_string());
-                }
-            }
-            if v.is_empty() {
-                where_sql.push("0".into());
-            } else {
-                where_sql.push(format!("mtype IN ({})", v.join(",")));
-            }
-        }
-        let rt = q.rt.unwrap_or(3);
-        if rt == 1 {
-            where_sql.push("runnable = 1".into());
-        } else if rt == 2 {
-            where_sql.push("runnable = 0".into());
-        }
-        let ds = q.ds.unwrap_or(7);
-        if ds != 7 {
-            let mut v: Vec<String> = Vec::new();
-            for i in 0..3 {
-                if ds & (1 << i) != 0 {
-                    v.push(i.to_string());
-                }
-            }
-            if v.is_empty() {
-                where_sql.push("0".into());
-            } else {
-                where_sql.push(format!("drv_status IN ({})", v.join(",")));
-            }
-        }
-        let ct = q.ct.unwrap_or(3);
-        if ct == 1 {
-            where_sql.push("cloneof = ''".into());
-        } else if ct == 2 {
-            where_sql.push("cloneof <> ''".into());
-        }
-        let me = q.me.unwrap_or(3);
-        if me == 1 {
-            where_sql.push("ismechanical = 1".into());
-        } else if me == 2 {
-            where_sql.push("ismechanical = 0".into());
-        }
-        let st = q.st.unwrap_or(3);
-        if st == 1 {
-            where_sql.push("has_sample = 1".into());
-        } else if st == 2 {
-            where_sql.push("has_sample = 0".into());
-        }
-        let chd = q.chd.unwrap_or(3);
-        if chd == 1 {
-            where_sql.push("has_chd = 1".into());
-        } else if chd == 2 {
-            where_sql.push("has_chd = 0".into());
-        }
-
-        let text = q.q.trim();
-        if !text.is_empty() {
-            let like = format!("%{}%", text.replace('%', "").replace('_', ""));
-            where_sql.push(
-                "(name LIKE ? OR description LIKE ? OR localized LIKE ? OR py LIKE ? OR manufacturer LIKE ?)".into(),
-            );
-            for _ in 0..3 {
-                args.push(like.clone());
-            }
-            let py_like = format!("%{}%", text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase());
-            args.push(py_like);
-            args.push(like);
-        }
+        let (where_sql, args) = build_where(q);
 
         let where_clause = if where_sql.is_empty() {
             String::new()
@@ -985,32 +830,41 @@ impl Db {
                 }
             }
         }
-        let weight = |name: &str| -> f64 {
-            let score = ratings.get(name).copied().unwrap_or(0);
-            2f64.powf(score as f64 / 2.0)
-        };
-        let total: f64 = names.iter().map(|nm| weight(nm)).sum();
-        if total <= 0.0 {
-            return names.first().cloned();
-        }
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-        let mut z = nanos ^ (now_secs() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        let r = (z as f64 / u64::MAX as f64) * total;
-        let mut acc = 0.0;
-        for nm in &names {
-            acc += weight(nm);
-            if r <= acc {
-                return Some(nm.clone());
-            }
-        }
-        names.last().cloned()
+        weighted_pick(&names, &ratings)
     }
 
     /// 好玩度 score of a machine (-10..=10, default 0; may be negative).
+    /// Weighted random pick among the machines matching the list query (folder + search text +
+    /// filters) — the hero card and the toolbar 随机 button follow what's on screen.
+    pub fn random_machine_in(&self, q: &GamesQuery) -> Option<String> {
+        let c = self.conn().ok()?;
+        let (where_sql, args) = build_where(q);
+        let where_clause = if where_sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", where_sql.join(" AND "))
+        };
+        let mut st = c.prepare(&format!("SELECT name FROM machines{}", where_clause)).ok()?;
+        let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let names: Vec<String> = st
+            .query_map(params_ref.as_slice(), |r| r.get::<_, String>(0))
+            .ok()?
+            .filter_map(|r| r.ok())
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let mut ratings: HashMap<String, i64> = HashMap::new();
+        if let Ok(mut vs) = c.prepare("SELECT name, score FROM rating") {
+            if let Ok(it) = vs.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                for row in it.flatten() {
+                    ratings.insert(row.0, row.1);
+                }
+            }
+        }
+        weighted_pick(&names, &ratings)
+    }
+
     pub fn rating(&self, name: &str) -> i64 {
         let c = match self.conn() {
             Ok(c) => c,
@@ -1118,4 +972,197 @@ pub fn list_custom_folders(mame_dir: &Path) -> Vec<(String, Vec<String>)> {
         }
     }
     out
+}
+
+
+/// WHERE clauses + bound string args for a list query (shared by the game list and 随机).
+fn build_where(q: &GamesQuery) -> (Vec<String>, Vec<String>) {
+    let mut where_sql: Vec<String> = Vec::new();
+    let mut args: Vec<String> = Vec::new();
+
+        // folder
+        let folder = q.folder.as_str();
+        if let Some(rest) = folder.strip_prefix("manufacturer:") {
+            where_sql.push("manufacturer = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("source:") {
+            where_sql.push("sourcefile LIKE ? ESCAPE '\\'".into());
+            args.push(format!("{}/%", rest.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        } else if let Some(rest) = folder.strip_prefix("year:") {
+            where_sql.push("year = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("player:") {
+            where_sql.push("players = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("display:") {
+            where_sql.push("disp_type = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("rotate:") {
+            where_sql.push("disp_rotate = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("res:") {
+            if let Some((w, h)) = rest.split_once('x') {
+                where_sql.push("disp_w = ? AND disp_h = ?".into());
+                args.push(w.to_string());
+                args.push(h.to_string());
+            }
+        } else if let Some(rest) = folder.strip_prefix("refresh:") {
+            where_sql.push("CAST(refresh + 0.5 AS INTEGER) = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("channel:") {
+            where_sql.push("channels = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("ctrl:") {
+            where_sql.push("ctrl LIKE ?".into());
+            args.push(format!("%,{},%", rest));
+        } else if let Some(rest) = folder.strip_prefix("cpu:") {
+            where_sql.push("cpus LIKE ?".into());
+            args.push(format!("%;{};%", rest));
+        } else if let Some(rest) = folder.strip_prefix("type:") {
+            where_sql.push("mtype = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("dump:") {
+            where_sql.push("drv_status = ?".into());
+            args.push(rest.to_string());
+        } else if let Some(rest) = folder.strip_prefix("clone:") {
+            if rest == "original" {
+                where_sql.push("cloneof = ''".into());
+            } else {
+                where_sql.push("cloneof <> ''".into());
+            }
+        } else {
+            match folder {
+                "all" | "" => {}
+                "favorite" => where_sql.push("name IN (SELECT name FROM favorites)".into()),
+                "available" => where_sql.push("available = 1".into()),
+                "unavailable" => where_sql.push("available = 0".into()),
+                "bios" => where_sql.push("isbios = 1".into()),
+                "chd" => where_sql.push("has_chd = 1".into()),
+                "software" => where_sql.push("has_sw = 1".into()),
+                "savestate" => where_sql.push("savestate >= 1".into()),
+                "mechanical" => where_sql.push("ismechanical = 1".into()),
+                "sample" => where_sql.push("has_sample = 1".into()),
+                "device" => where_sql.push("isdevice = 1".into()),
+                "original" => where_sql.push("cloneof = ''".into()),
+                "clone" => where_sql.push("cloneof <> ''".into()),
+                _ => {}
+            }
+        }
+        if let Some(names) = &q.names {
+            if names.is_empty() {
+                where_sql.push("0".into());
+            } else {
+                let ph: Vec<&str> = names.iter().map(|_| "?").collect();
+                where_sql.push(format!("name IN ({})", ph.join(",")));
+                for n in names {
+                    args.push(n.clone());
+                }
+            }
+        }
+
+        // filters
+        let mt = q.mt.unwrap_or(15);
+        if mt != 15 {
+            let mut v: Vec<String> = Vec::new();
+            for i in 0..4 {
+                if mt & (1 << i) != 0 {
+                    v.push(i.to_string());
+                }
+            }
+            if v.is_empty() {
+                where_sql.push("0".into());
+            } else {
+                where_sql.push(format!("mtype IN ({})", v.join(",")));
+            }
+        }
+        let rt = q.rt.unwrap_or(3);
+        if rt == 1 {
+            where_sql.push("runnable = 1".into());
+        } else if rt == 2 {
+            where_sql.push("runnable = 0".into());
+        }
+        let ds = q.ds.unwrap_or(7);
+        if ds != 7 {
+            let mut v: Vec<String> = Vec::new();
+            for i in 0..3 {
+                if ds & (1 << i) != 0 {
+                    v.push(i.to_string());
+                }
+            }
+            if v.is_empty() {
+                where_sql.push("0".into());
+            } else {
+                where_sql.push(format!("drv_status IN ({})", v.join(",")));
+            }
+        }
+        let ct = q.ct.unwrap_or(3);
+        if ct == 1 {
+            where_sql.push("cloneof = ''".into());
+        } else if ct == 2 {
+            where_sql.push("cloneof <> ''".into());
+        }
+        let me = q.me.unwrap_or(3);
+        if me == 1 {
+            where_sql.push("ismechanical = 1".into());
+        } else if me == 2 {
+            where_sql.push("ismechanical = 0".into());
+        }
+        let st = q.st.unwrap_or(3);
+        if st == 1 {
+            where_sql.push("has_sample = 1".into());
+        } else if st == 2 {
+            where_sql.push("has_sample = 0".into());
+        }
+        let chd = q.chd.unwrap_or(3);
+        if chd == 1 {
+            where_sql.push("has_chd = 1".into());
+        } else if chd == 2 {
+            where_sql.push("has_chd = 0".into());
+        }
+
+        let text = q.q.trim();
+        if !text.is_empty() {
+            let like = format!("%{}%", text.replace('%', "").replace('_', ""));
+            where_sql.push(
+                "(name LIKE ? OR description LIKE ? OR localized LIKE ? OR py LIKE ? OR manufacturer LIKE ?)".into(),
+            );
+            for _ in 0..3 {
+                args.push(like.clone());
+            }
+            let py_like = format!("%{}%", text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase());
+            args.push(py_like);
+            args.push(like);
+        }
+
+    (where_sql, args)
+}
+
+/// Weighted random pick: weight = 2^(score/2) (0 -> 1, every +2 doubles, every -2 halves).
+fn weighted_pick(names: &[String], ratings: &HashMap<String, i64>) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let weight = |name: &str| -> f64 {
+        let score = ratings.get(name).copied().unwrap_or(0);
+        2f64.powf(score as f64 / 2.0)
+    };
+    let total: f64 = names.iter().map(|nm| weight(nm)).sum();
+    if total <= 0.0 {
+        return names.first().cloned();
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let mut z = nanos ^ (now_secs() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let r = (z as f64 / u64::MAX as f64) * total;
+    let mut acc = 0.0;
+    for nm in names {
+        acc += weight(nm);
+        if r <= acc {
+            return Some(nm.clone());
+        }
+    }
+    names.last().cloned()
 }

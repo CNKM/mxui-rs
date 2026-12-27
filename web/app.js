@@ -344,6 +344,7 @@ function renderFilterChips() {
     else if (k === 'chd') S.filters.chd = 3;
     renderFilterChips();
     reloadList();
+    loadHero();
   }));
 }
 
@@ -389,7 +390,7 @@ function openFilterModal() {
     if (S.filters.me === 0) S.filters.me = 3;
     if (S.filters.st === 0) S.filters.st = 3;
     if (S.filters.chd === 0) S.filters.chd = 3;
-    closeModal(); renderFilterChips(); reloadList();
+    closeModal(); renderFilterChips(); reloadList(); loadHero();
   });
 }
 
@@ -1131,14 +1132,30 @@ function hexA(hex, a) {
 }
 
 /* ---------------- hero ---------------- */
+// current list context (folder + search text + filters), used by 随机 and by the hero while searching
+function contextParams() {
+  const p = new URLSearchParams();
+  p.set('folder', S.folder);
+  if (S.q.trim()) p.set('q', S.q.trim());
+  p.set('mt', S.filters.mt); p.set('rt', S.filters.rt); p.set('ds', S.filters.ds); p.set('ct', S.filters.ct);
+  p.set('me', S.filters.me); p.set('st', S.filters.st); p.set('chd', S.filters.chd);
+  return p;
+}
 async function loadHero() {
-  if (S.q.trim()) { $('#hero').classList.add('hidden'); return; }
   $('#hero').classList.remove('hidden');
   try {
-    // Prefer a playable machine with full ROMs when browsing the whole library, so the hero has art.
-    const rf = (S.folder === 'all' || S.folder === 'available') ? 'available' : S.folder;
-    let r = await api('/api/random?folder=' + encodeURIComponent(rf));
-    if (!r.name && rf !== S.folder) r = await api('/api/random?folder=' + encodeURIComponent(S.folder));
+    // No search: prefer a playable machine with full ROMs so the hero has art.
+    // Searching: pick from the current search/filter result set, so the hero stays relevant and
+    // never needs to hide while typing.
+    let r;
+    if (S.q.trim()) {
+      r = await api('/api/random?' + contextParams().toString());
+      if (!r.name) { $('#hero').classList.add('hidden'); return; }
+    } else {
+      const rf = (S.folder === 'all' || S.folder === 'available') ? 'available' : S.folder;
+      r = await api('/api/random?folder=' + encodeURIComponent(rf));
+      if (!r.name && rf !== S.folder) r = await api('/api/random?folder=' + encodeURIComponent(S.folder));
+    }
     const name = r.name;
     if (!name) { $('#hero-title').textContent = '暂无游戏'; return; }
     S.heroName = name;
@@ -1180,6 +1197,18 @@ async function loadHero() {
 $('#hero-play').addEventListener('click', () => { if (S.heroName) runMachine(S.heroName); });
 $('#hero-detail').addEventListener('click', () => { if (S.heroName) selectMachine(S.heroName); });
 $('#hero-shuffle').addEventListener('click', () => loadHero());
+// toolbar 随机：pick a random machine from the current list (search + filters + folder) and open it
+$('#btn-random').addEventListener('click', async () => {
+  const b = $('#btn-random'); b.disabled = true;
+  try {
+    const r = await api('/api/random?' + contextParams().toString());
+    if (!r.name) { toast('没有可随机的游戏', '当前搜索 / 筛选结果为空', 'err'); return; }
+    const d = await api('/api/game/' + encodeURIComponent(r.name));
+    selectMachine(r.name);
+    toast('随机到：' + (d.localized || d.description || r.name), d.name + (d.year ? ' · ' + d.year : ''), 'ok');
+  } catch (e) { toast('随机失败', e.message, 'err'); }
+  finally { b.disabled = false; }
+});
 function showHeroRating(score) {
   const el = $('#rate-score');
   el.textContent = score;
@@ -1216,7 +1245,7 @@ function onSearchInput() {
   $('.search-wrap').classList.toggle('has-text', !!v);
   renderFilterChips();
   reloadList();
-  if (v.trim()) $('#hero').classList.add('hidden'); else loadHero();
+  loadHero();
 }
 $('#search-clear').addEventListener('click', () => { $('#search').value = ''; onSearchInput(); $('#search').focus(); });
 document.addEventListener('keydown', (e) => {
