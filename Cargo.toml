@@ -1,6 +1,6 @@
 [package]
 name = "mxui-rs"
-version = "1.4.2"
+version = "1.4.3"
 edition = "2021"
 description = "Modern Rust + Web game shell for MAME (MxUI re-imagined)"
 

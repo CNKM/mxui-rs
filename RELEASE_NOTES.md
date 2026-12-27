@@ -1,3 +1,12 @@
+# MXUI·RS v1.4.3
+
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
+
+## v1.4.3 修正（相对 v1.4.2）
+
+- **说明补充**：README 与「设置 → 关于」写明 MXUI·RS 只是 MAME 的 GUI 外壳——需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM；请先把 MAME 本身跑顺，再接入本界面，游戏 ROM 自行准备。
+
 # MXUI·RS v1.4.2
 
 MAME 的 GUI 外壳（作者 PeerLessSoul）。

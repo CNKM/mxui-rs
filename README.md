@@ -2,6 +2,11 @@
 
 MAME 的 GUI 外壳：单文件 `mxui-rs.exe`，打开就能浏览、搜索、筛选几万台 MAME 机台，看图集和资料，校验 ROM，改 `mame.ini`，一键启动游戏。
 
+> **说明**
+> - MXUI·RS 只是 MAME 的 GUI 外壳，本身不包含 MAME，也不提供任何游戏 ROM、BIOS 或图集资源。
+> - 它面向已经能顺畅使用 MAME 的用户：先把 MAME 本身跑通（`mame.exe` 能正常进游戏），再把这个 GUI 接上去。
+> - 游戏 ROM 请自行准备——网上整合包到处都有，自行处理。
+
 ![首页：随机精选 + 机台列表](docs/screenshots/01-home.png)
 
 ## 特性

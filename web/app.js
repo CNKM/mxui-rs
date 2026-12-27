@@ -1092,6 +1092,7 @@ async function openSettings(tab = 'general') {
           <div class="about-row"><span>基于</span><b>MXUI 重新构建</b></div>
           <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs" target="_blank" rel="noopener">https://github.com/CNKM/mxui-rs</a></div>
         </div>
+        <div class="about-tip">只是 MAME 的 GUI 外壳：需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。</div>
       </div>`;
       const ub = body.querySelector('#about-upd');
       if (ub) {
