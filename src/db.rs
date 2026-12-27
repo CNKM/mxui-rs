@@ -4,12 +4,14 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct Db {
     pub path: PathBuf,
+    /// True while a full rebuild is running: connections skip the WAL/fsync overhead.
+    bulk: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -211,7 +213,7 @@ fn prepare_machine_rows(machines: &[Machine], cn: &HashMap<String, String>) -> V
 
 impl Db {
     pub fn new(path: PathBuf) -> Self {
-        Db { path }
+        Db { path, bulk: AtomicBool::new(false) }
     }
 
     pub fn conn(&self) -> rusqlite::Result<Connection> {
@@ -220,14 +222,50 @@ impl Db {
         // Per-connection tuning: memory-mapped reads + a larger page cache make full-table
         // scans (list sorting, LIKE search, random pick) roughly 10-20x faster than the
         // default 2 MB cache + read() syscalls.
-        let _ = c.execute_batch("PRAGMA mmap_size=536870912; PRAGMA cache_size=-40000; PRAGMA temp_store=MEMORY;");
+        if self.bulk.load(Ordering::Relaxed) {
+            let _ = c.execute_batch("PRAGMA mmap_size=536870912; PRAGMA cache_size=-262144; PRAGMA temp_store=MEMORY; PRAGMA synchronous=OFF;");
+        } else {
+            let _ = c.execute_batch("PRAGMA mmap_size=536870912; PRAGMA cache_size=-40000; PRAGMA temp_store=MEMORY;");
+        }
         Ok(c)
+    }
+
+    /// Bulk rebuild mode: rollback journal in memory instead of the WAL file, no fsync and a
+    /// large page cache — importing the whole 300 MB library is several times faster. A crash
+    /// in this mode can leave the file half written; `init` discards a corrupt file and the
+    /// library is rebuilt from MAME's data on the next start.
+    pub fn bulk_mode(&self, on: bool) {
+        self.bulk.store(on, Ordering::SeqCst);
+        if let Ok(c) = self.conn() {
+            if on {
+                let _ = c.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF;");
+            } else {
+                let _ = c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+                let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
+            }
+        }
     }
 
     pub fn init(&self) -> Result<(), String> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
+        match self.init_schema() {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let low = e.to_lowercase();
+                if low.contains("malformed") || low.contains("not a database") || low.contains("encrypted") || low.contains("corrupt") {
+                    for suffix in ["", "-wal", "-shm"] {
+                        let _ = std::fs::remove_file(format!("{}{}", self.path.display(), suffix));
+                    }
+                    return self.init_schema();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
         let c = self.conn().map_err(|e| e.to_string())?;
         let _: String = c
             .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
@@ -304,15 +342,12 @@ impl Db {
         Ok(n)
     }
 
-    /// Compact the database after a full (re)build: rebuild the file to drop free pages
-    /// (VACUUM), refresh planner statistics, and fold the WAL back into the main file.
-    pub fn compact(&self) -> Result<(), String> {
-        let c = self.conn().map_err(|e| e.to_string())?;
-        let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
-        c.execute_batch("VACUUM;").map_err(|e| e.to_string())?;
-        c.execute_batch("PRAGMA optimize;").map_err(|e| e.to_string())?;
-        let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
-        Ok(())
+    /// Refresh planner statistics and fold the WAL back (cheap, run off the UI path).
+    pub fn optimize(&self) {
+        if let Ok(c) = self.conn() {
+            let _ = c.execute_batch("PRAGMA optimize;");
+            let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
+        }
     }
 
     pub fn get_meta(&self, k: &str) -> Option<String> {
@@ -482,7 +517,9 @@ impl Db {
         tx.execute("DELETE FROM cn", []).map_err(|e| e.to_string())?;
         {
             let mut st = tx.prepare("INSERT INTO cn(name,loc) VALUES(?1,?2)").map_err(|e| e.to_string())?;
-            for (k, v) in cn {
+            let mut items: Vec<(&String, &String)> = cn.iter().collect();
+            items.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in items {
                 st.execute(params![k, v]).map_err(|e| e.to_string())?;
             }
         }
@@ -530,10 +567,11 @@ impl Db {
             let mut st = tx
                 .prepare("INSERT OR REPLACE INTO dats(romset,kind,body) VALUES(?1,?2,?3)")
                 .map_err(|e| e.to_string())?;
-            for (k, v) in map {
-                if v.trim().is_empty() {
-                    continue;
-                }
+            // Insert in key order: the table is a WITHOUT ROWID B-tree keyed by romset, so
+            // sorted inserts append at the right edge instead of splitting pages at random.
+            let mut items: Vec<(&String, &String)> = map.iter().filter(|(_, v)| !v.trim().is_empty()).collect();
+            items.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (k, v) in items {
                 st.execute(params![k, kind, v]).map_err(|e| e.to_string())?;
                 n += 1;
             }
@@ -551,7 +589,9 @@ impl Db {
             let mut st = tx
                 .prepare("INSERT OR REPLACE INTO sw_history(list,name,body) VALUES(?1,?2,?3)")
                 .map_err(|e| e.to_string())?;
-            for ((l, name), v) in map {
+            let mut items: Vec<(&(String, String), &String)> = map.iter().collect();
+            items.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for ((l, name), v) in items {
                 st.execute(params![l, name, v]).map_err(|e| e.to_string())?;
                 n += 1;
             }

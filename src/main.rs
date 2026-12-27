@@ -205,28 +205,39 @@ fn main() {
     println!("config dir: {}", config::config_dir().to_string_lossy());
 
     if open_window {
-        let saved = {
+        let (saved, maximized) = {
             let c = st.cfg.read().unwrap();
-            if c.win_w > 0 && c.win_h > 0 {
+            let g = if c.win_w > 0 && c.win_h > 0 {
                 Some((c.win_x, c.win_y, c.win_w, c.win_h))
             } else {
                 None
-            }
+            };
+            (g, c.win_max)
         };
         let st_close = st.clone();
         // closing the window exits the process: save the window geometry and stop a running game
-        let on_close: Box<dyn FnMut(Option<shell::Geom>)> = Box::new(move |geom| {
-            if let Some((x, y, w, h)) = geom {
+        let on_close: Box<dyn FnMut(Option<shell::Geom>, bool)> = Box::new(move |geom, maxed| {
+            {
                 let mut c = st_close.cfg.write().unwrap();
-                c.win_x = x;
-                c.win_y = y;
-                c.win_w = w;
-                c.win_h = h;
-                let _ = config::save(&c);
+                let mut dirty = false;
+                if let Some((x, y, w, h)) = geom {
+                    c.win_x = x;
+                    c.win_y = y;
+                    c.win_w = w;
+                    c.win_h = h;
+                    dirty = true;
+                }
+                if c.win_max != maxed {
+                    c.win_max = maxed;
+                    dirty = true;
+                }
+                if dirty {
+                    let _ = config::save(&c);
+                }
             }
             let _ = run::kill_running(&st_close.run);
         });
-        shell::run(&url, &config::config_dir().join("WEB"), saved, on_close);
+        shell::run(&url, &config::config_dir().join("WEB"), saved, maximized, on_close);
     }
     // --no-open (or open_browser=false): server only, keep running until killed
     loop {

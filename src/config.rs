@@ -64,6 +64,8 @@ pub struct Config {
     pub win_y: i32,
     pub win_w: i32,
     pub win_h: i32,
+    /// Whether the window was maximized when it closed (restored on the next start).
+    pub win_max: bool,
 }
 
 impl Default for Config {
@@ -89,6 +91,7 @@ impl Default for Config {
             win_y: 0,
             win_w: 0,
             win_h: 0,
+            win_max: false,
         }
     }
 }

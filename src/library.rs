@@ -100,7 +100,6 @@ fn import_listxml_blocking(st: &AppState) {
     if let Err(e) = st.db.replace_machines(&machines, &build, &sig, &cn) {
         eprintln!("db import error: {}", e);
     }
-    let _ = st.db.import_cn(&cn);
     set_progress(st, "idle", 0, 0);
 }
 
@@ -251,7 +250,7 @@ pub fn spawn_audit(st: Arc<AppState>) {
         let ini = MameIni::load(&mame_dir.join("mame.ini"));
         let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
         let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
-        let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, &|stage, cur, total| {
+        let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, None, &|stage, cur, total| {
             set_progress(&st2, stage, cur as u64, total as u64);
         });
         match r {
@@ -278,21 +277,32 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             let sig = file_sig(&exe);
             let have = st2.db.machine_count();
             let need_import = force || have == 0 || st2.db.get_meta("mame_sig").as_deref() != Some(sig.as_str());
-            if need_import {
-                import_listxml_blocking(&st2);
-            }
-            import_dats_blocking(&st2);
             let mame_dir = cfg.dir();
             let ini = MameIni::load(&mame_dir.join("mame.ini"));
             let asig = audit_sig(&mame_dir, &ini);
             let audit_stale = st2.db.get_meta("audit_at").is_none()
                 || st2.db.get_meta("audit_sig").as_deref() != Some(asig.as_str())
                 || need_import;
-            if (cfg.auto_audit && audit_stale) || force {
-                let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
-                let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
+            let will_audit = (cfg.auto_audit && audit_stale) || force;
+            let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
+            let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
+            // Indexing the ROM zips only reads their central directories and does not touch the
+            // database, so it runs on its own threads while listxml / DAT import is busy.
+            let idx_handle = if will_audit {
+                let rd = rom_dirs.clone();
+                Some(std::thread::spawn(move || audit::build_zip_index(&rd, &|_, _| {})))
+            } else {
+                None
+            };
+            if need_import {
+                // Full rebuild: skip WAL/fsync while writing the whole library.
+                st2.db.bulk_mode(true);
+                import_listxml_blocking(&st2);
+            }
+            import_dats_blocking(&st2);
+            if will_audit {
                 set_progress(&st2, "audit", 0, 0);
-                let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, &|stage, cur, total| {
+                let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, idx_handle, &|stage, cur, total| {
                     set_progress(&st2, stage, cur as u64, total as u64);
                 });
                 match r {
@@ -300,15 +310,15 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                     Err(e) => eprintln!("audit error: {}", e),
                 }
             }
-            // After a full (re)build, compact the database automatically — no user action needed:
-            // VACUUM + PRAGMA optimize + WAL checkpoint(TRUNCATE).
             if need_import {
-                set_progress(&st2, "compact", 0, 0);
-                if let Err(e) = st2.db.compact() {
-                    eprintln!("compact error: {}", e);
-                }
+                st2.db.bulk_mode(false);
             }
             set_progress(&st2, "idle", 0, 0);
+            if need_import {
+                // planner statistics are not needed for the first screen: refresh them in the background
+                let db_path = st2.db.path.clone();
+                std::thread::spawn(move || db::Db::new(db_path).optimize());
+            }
         })
         .await;
         if let Err(e) = res {

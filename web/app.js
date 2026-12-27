@@ -27,7 +27,7 @@ async function api(path, opts) {
   return r.text();
 }
 
-const ROW_H = 64;
+const ROW_H = 78;
 const CHUNK = 60;
 const FIRST_BATCH = 300; // first list request loads several screens at once so rows are filled right away
 
@@ -114,7 +114,6 @@ const STAGE_LABEL = {
   dats: '正在导入 DAT 资料',
   'roms-index': '正在索引 ROM 压缩包',
   audit: '正在校验 ROM',
-  compact: '正在整理数据库（VACUUM）',
 };
 
 /* ---------------- state poll ---------------- */
@@ -126,13 +125,6 @@ async function pollState() {
     const first = !S.info;
     S.info = st;
     S.cfg = st.config;
-    const sp = $('#stat-plays');
-    if (sp) {
-      sp.textContent = fmtNum(st.plays ?? 0);
-      const rt = st.rating || {};
-      $('#stat-rating').textContent = rt.rated > 0 ? Number(rt.avg).toFixed(1) : '—';
-      $('#stat-rated').textContent = fmtNum(rt.rated ?? 0);
-    }
     if (st.version) document.querySelectorAll('.app-ver').forEach((el) => { el.textContent = 'v' + st.version; });
     if (first) applyConfigToUi();
 
@@ -343,12 +335,11 @@ function activeFilterChips() {
 function renderFilterChips() {
   const box = $('#filter-chips');
   const chips = activeFilterChips();
-  let html = `<button class="fchip" id="btn-filter" style="color:var(--txt-2);background:rgba(255,255,255,.05);border-color:var(--line)">☰ ${L('筛选', 'Filters')}</button>`;
+  let html = '';
   for (const c of chips) {
     html += `<span class="fchip ${c.warn ? 'warn' : ''}">${esc(c.text)}<button data-chip="${esc(c.key)}">×</button></span>`;
   }
   box.innerHTML = html;
-  $('#btn-filter').addEventListener('click', openFilterModal);
   box.querySelectorAll('[data-chip]').forEach((b) => b.addEventListener('click', () => {
     const k = b.dataset.chip;
     if (k === 'q') { $('#search').value = ''; S.q = ''; $('#search').classList.remove('has-text'); }
@@ -363,52 +354,6 @@ function renderFilterChips() {
     reloadList();
     loadHero();
   }));
-}
-
-function openFilterModal() {
-  const f = S.filters;
-  const cb = (name, val, label, checked) => `<label style="display:flex;align-items:center;gap:8px;padding:6px 4px;font-size:13px;cursor:pointer"><input type="checkbox" data-f="${name}" value="${val}" ${checked ? 'checked' : ''} style="accent-color:#22d3ee;width:15px;height:15px">${label}</label>`;
-  const html = `
-  <div class="modal-head"><h3>${L('筛选条件', 'Filters')}</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
-  <div class="modal-body">
-    <div class="sec-title">机台类型</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
-      ${cb('mt', 1, '街机 Arcade', f.mt & 1)}${cb('mt', 2, '家用机 Console', f.mt & 2)}${cb('mt', 4, '电脑/系统 System', f.mt & 4)}${cb('mt', 8, '设备 Device', f.mt & 8)}
-    </div>
-    <div class="sec-title">模拟状态 (Driver)</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
-      ${cb('ds', 1, 'Good · 完全可玩', f.ds & 1)}${cb('ds', 2, 'Imperfect · 不完全', f.ds & 2)}${cb('ds', 4, 'Preliminary · 初步', f.ds & 4)}
-    </div>
-    <div class="sec-title">可运行性</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
-      ${cb('rt', 1, 'Runnable 可运行', f.rt & 1)}${cb('rt', 2, 'UnRunnable 不可运行', f.rt & 2)}
-    </div>
-    <div class="sec-title">其他</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
-      ${cb('ct', 1, '原版 Original', f.ct & 1)}${cb('ct', 2, '克隆 Clone', f.ct & 2)}
-      ${cb('me', 1, '机械机台', f.me & 1)}${cb('me', 2, '非机械', f.me & 2)}
-      ${cb('st', 1, '含采样音效', f.st & 1)}${cb('st', 2, '无采样', f.st & 2)}
-      ${cb('chd', 1, '含 CHD', f.chd & 1)}${cb('chd', 2, '无 CHD', f.chd & 2)}
-    </div>
-  </div>
-  <div class="modal-foot"><button class="btn ghost" id="flt-reset">恢复默认</button><button class="btn primary" id="flt-apply">应用筛选</button></div>`;
-  const m = openModal(html);
-  m.querySelector('#flt-reset').addEventListener('click', () => {
-    S.filters = { mt: 7, rt: 3, ds: 7, ct: 3, me: 3, st: 3, chd: 3 };
-    closeModal(); renderFilterChips(); reloadList();
-  });
-  m.querySelector('#flt-apply').addEventListener('click', () => {
-    const get = (n, def) => { let v = 0; m.querySelectorAll(`input[data-f="${n}"]:checked`).forEach((i) => { v |= Number(i.value); }); return v || 0; };
-    S.filters = { mt: get('mt'), rt: get('rt'), ds: get('ds'), ct: get('ct'), me: get('me'), st: get('st'), chd: get('chd') };
-    if (S.filters.mt === 0) S.filters.mt = 15;
-    if (S.filters.ds === 0) S.filters.ds = 7;
-    if (S.filters.rt === 0) S.filters.rt = 3;
-    if (S.filters.ct === 0) S.filters.ct = 3;
-    if (S.filters.me === 0) S.filters.me = 3;
-    if (S.filters.st === 0) S.filters.st = 3;
-    if (S.filters.chd === 0) S.filters.chd = 3;
-    closeModal(); renderFilterChips(); reloadList(); loadHero();
-  });
 }
 
 /* ---------------- games list ---------------- */
@@ -522,17 +467,33 @@ function romBadge(r) {
   return `<span class="badge warn" title="缺少 ${missing} 个">ROM ${good}/${total}</span>`;
 }
 
+const MTYPE_NAME = ['街机', '家用机', '系统', '设备'];
+const MTYPE_CLS = ['arcade', 'console', 'system', 'device'];
 function rowHtml(i, r) {
   const loc = r.l || '';
   const title = loc || r.d;
   const sub = loc ? r.d : '';
   const fav = S.favSet.has(r.n) ? '<span class="fav-star" title="收藏">★</span>' : '';
   const ico = `<div class="row-ico"><img loading="lazy" src="/api/art/icon/${encodeURIComponent(r.n)}" onerror="this.parentNode.innerHTML='<span class=&quot;fallback&quot;>${esc((r.n || '?')[0])}</span>'"></div>`;
+  const mt = Number(r.mt) || 0;
+  const res = r.w > 0 && r.h > 0
+    ? `<span class="chip" title="显示分辨率 / 刷新率">${r.w}×${r.h}${r.f > 0 ? ' @ ' + (Math.round(r.f * 100) / 100) + 'Hz' : ''}</span>`
+    : '';
+  const src = r.s ? `<span class="chip" title="驱动来源 ${esc(r.s)}">${esc(String(r.s).replace(/^.*\//, ''))}</span>` : '';
+  const sv = r.sv ? '<span class="chip ok" title="支持即时存档">即时存档</span>' : '';
+  const norun = r.run ? '' : '<span class="chip bad" title="驱动标记为不可运行">不可运行</span>';
   return `<div class="row ${S.selected === r.n ? 'sel' : ''} ${r.c ? 'cloned' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="top:${i * ROW_H}px">
     ${ico}
     <div class="row-main">
       <div class="row-title"><span class="t">${esc(title)}</span><span class="sub">${esc(sub)}</span></div>
-      <div class="row-meta"><span class="rn">${esc(r.n)}</span><span>${esc(r.y || '----')}</span><span>${esc(r.m || '')}</span>${r.c ? `<span>克隆自 ${esc(r.c)}</span>` : ''}</div>
+      <div class="row-meta">
+        <span class="rn">${esc(r.n)}</span>
+        <span class="tag ${MTYPE_CLS[mt] || 'arcade'}">${MTYPE_NAME[mt] || '街机'}</span>
+        <span>${esc(r.y || '----')}</span>
+        <span class="mfr">${esc(r.m || '')}</span>
+        ${r.c ? `<span>克隆自 ${esc(r.c)}</span>` : ''}
+      </div>
+      <div class="row-tags">${res}${src}${sv}${norun}</div>
     </div>
     <div class="row-badges">
       ${fav}
@@ -1223,18 +1184,6 @@ async function loadHero() {
 $('#hero-play').addEventListener('click', () => { if (S.heroName) runMachine(S.heroName); });
 $('#hero-detail').addEventListener('click', () => { if (S.heroName) selectMachine(S.heroName); });
 $('#hero-shuffle').addEventListener('click', () => loadHero());
-// toolbar 随机：pick a random machine from the current list (search + filters + folder) and open it
-$('#btn-random').addEventListener('click', async () => {
-  const b = $('#btn-random'); b.disabled = true;
-  try {
-    const r = await api('/api/random?' + contextParams().toString());
-    if (!r.name) { toast('没有可随机的游戏', '当前搜索 / 筛选结果为空', 'err'); return; }
-    const d = await api('/api/game/' + encodeURIComponent(r.name));
-    selectMachine(r.name);
-    toast('随机到：' + (d.localized || d.description || r.name), d.name + (d.year ? ' · ' + d.year : ''), 'ok');
-  } catch (e) { toast('随机失败', e.message, 'err'); }
-  finally { b.disabled = false; }
-});
 function showDetailRating(score) {
   const el = $('#d-rate-score');
   if (!el) return;
@@ -1429,8 +1378,43 @@ $('#btn-audit').addEventListener('click', async () => {
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
 
+/* ---------------- custom window chrome (frameless WebView2 window) ---------------- */
+function initWindowChrome() {
+  // Only inside the native window: wry exposes window.ipc.postMessage; a plain browser does not,
+  // so the window buttons stay hidden there.
+  if (!(window.ipc && typeof window.ipc.postMessage === 'function')) return;
+  document.body.classList.add('has-ipc');
+  const ipc = (m) => { try { window.ipc.postMessage(m); } catch (e) { /* ignore */ } };
+  const maxBtn = $('#win-max');
+  const MAX_SVG = '<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>';
+  const RESTORE_SVG = '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="12" height="12" rx="2.2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg>';
+  const setMaxUi = (on) => {
+    if (!maxBtn) return;
+    maxBtn.title = on ? '还原' : '最大化';
+    maxBtn.innerHTML = on ? RESTORE_SVG : MAX_SVG;
+  };
+  window.__winMax = (on) => {
+    document.body.classList.toggle('win-max', !!on);
+    setMaxUi(!!on);
+  };
+  if (typeof window.__WIN_MAX === 'boolean') window.__winMax(window.__WIN_MAX);
+  $('#win-min').addEventListener('click', () => ipc('min'));
+  maxBtn.addEventListener('click', () => ipc('max'));
+  $('#win-close').addEventListener('click', () => ipc('close'));
+  const topbar = document.querySelector('.topbar');
+  const interactive = (t) => !!(t && t.closest && t.closest('button, input, select, textarea, a, label, .seg, .win-controls, .cselect, .cs-menu, .modal, .popover'));
+  topbar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || interactive(e.target)) return;
+    e.preventDefault();
+    // second click of a double-click on the title bar toggles maximize; a single press drags
+    if (e.detail >= 2) ipc('max');
+    else ipc('drag');
+  });
+}
+
 /* ---------------- boot ---------------- */
 (async function boot() {
+  initWindowChrome();
   renderFilterChips();
   enhanceControls(document);
   bootModal();

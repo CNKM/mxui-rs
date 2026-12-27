@@ -143,21 +143,80 @@ const WINDOW_TITLE: &str = "MXUI·RS";
 const DEFAULT_W: f64 = 1500.0;
 const DEFAULT_H: f64 = 940.0;
 
+/// Commands sent by the page's custom title bar (`window.ipc.postMessage("drag" | "min" | "max" | "close")`).
+enum Cmd {
+    Drag,
+    Min,
+    Max,
+    Close,
+}
+
+/// Visible (non-maximized) client geometry in logical pixels. `outer_position` includes the
+/// invisible resize border / shadow of an undecorated window, so the inner position is used to
+/// keep the saved position from drifting on every start.
+fn visible_geom(window: &tao::window::Window) -> Option<Geom> {
+    let scale = window.scale_factor();
+    let p = window.inner_position().ok()?.to_logical::<i32>(scale);
+    let s = window.inner_size().to_logical::<i32>(scale);
+    if s.width >= 300 && s.height >= 200 && p.x > -20000 && p.y > -20000 {
+        Some((p.x, p.y, s.width, s.height))
+    } else {
+        None
+    }
+}
+
+fn save_and_close(
+    window: &tao::window::Window,
+    last_normal: Option<Geom>,
+    on_close: &mut dyn FnMut(Option<Geom>, bool),
+) {
+    let maxed = window.is_maximized();
+    // while maximized the window covers the whole screen: remember the normal geometry instead
+    let geom = if maxed { last_normal } else { visible_geom(window).or(last_normal) };
+    on_close(geom, maxed);
+}
+
 /// Run the app window until the user closes it. Blocks the calling thread and never returns.
+/// The window is undecorated (no system title bar / frame): the page draws its own title bar and
+/// window buttons, which send `Cmd` through the WebView2 IPC channel.
 /// `data_dir` is the WebView2 user data folder (`<data>\WEB`); `on_close` is called with the last
-/// known window geometry right before the process exits.
-pub fn run(url: &str, data_dir: &Path, saved: Option<Geom>, mut on_close: Box<dyn FnMut(Option<Geom>)>) -> ! {
+/// known normal window geometry and the maximized flag right before the process exits.
+pub fn run(
+    url: &str,
+    data_dir: &Path,
+    saved: Option<Geom>,
+    maximized: bool,
+    mut on_close: Box<dyn FnMut(Option<Geom>, bool)>,
+) -> ! {
     use tao::{
         dpi::{LogicalPosition, LogicalSize},
         event::{Event, WindowEvent},
-        event_loop::{ControlFlow, EventLoop},
+        event_loop::{ControlFlow, EventLoopBuilder},
         window::WindowBuilder,
     };
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<Cmd>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    // No system frame at all (tao's undecorated-shadow mode keeps the DWM frame, which draws a
+    // 1px accent-coloured border on the left/right/bottom on Windows 10). The window is made
+    // transparent instead and the page clips itself to rounded corners, so the desktop shows
+    // through the four corners.
     let mut wb = WindowBuilder::new()
         .with_title(WINDOW_TITLE)
-        .with_min_inner_size(LogicalSize::new(900.0, 600.0));
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(true)
+        .with_min_inner_size(LogicalSize::new(900.0, 600.0))
+        .with_maximized(maximized);
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        // tao's undecorated-shadow mode is ON by default on Windows: it keeps the DWM frame
+        // (which paints a 1px accent-coloured border along the left / right / bottom edge) and
+        // insets the client area for the shadow. Turn it off: no frame, no border, and the page
+        // clips itself to rounded corners over a transparent window instead.
+        wb = wb.with_undecorated_shadow(false);
+    }
     match saved {
         Some((x, y, w, h)) if w >= 300 && h >= 200 => {
             wb = wb
@@ -184,13 +243,23 @@ pub fn run(url: &str, data_dir: &Path, saved: Option<Geom>, mut on_close: Box<dy
             std::process::exit(1);
         }
     };
-
     // WebView2 with its user data folder inside <data>\WEB (no files next to the exe).
     let mut ctx = wry::WebContext::new(Some(data_dir.to_path_buf()));
     let built = wry::WebViewBuilder::new_with_web_context(&mut ctx)
         .with_url(url)
-        .with_background_color((9, 12, 22, 255))
+        .with_transparent(true)
         .with_devtools(cfg!(debug_assertions))
+        .with_initialization_script(format!("window.__WIN_MAX = {};", maximized))
+        .with_ipc_handler(move |req: wry::http::Request<String>| {
+            let cmd = match req.body().as_str() {
+                "drag" => Cmd::Drag,
+                "min" => Cmd::Min,
+                "max" => Cmd::Max,
+                "close" => Cmd::Close,
+                _ => return,
+            };
+            let _ = proxy.send_event(cmd);
+        })
         .build(&window);
     let webview = match built {
         Ok(w) => w,
@@ -204,7 +273,66 @@ pub fn run(url: &str, data_dir: &Path, saved: Option<Geom>, mut on_close: Box<dy
         }
     };
 
-    let mut last: Option<Geom> = saved;
+    #[cfg(windows)]
+    let (want_pos, want_size) = (window.inner_position().ok(), window.inner_size());
+    // tao keeps WS_CAPTION | WS_THICKFRAME on undecorated windows (it only trims the frame in
+    // WM_NCCALCSIZE), and DWM then paints its 1px accent-coloured border along the left, right
+    // and bottom edge. Strip the frame styles once the web view exists so the window has no
+    // system frame at all; tao's own WM_NCHITTEST still handles edge resizing.
+    #[cfg(windows)]
+    unsafe {
+        use tao::platform::windows::WindowExtWindows;
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{
+                GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION,
+                WS_EX_WINDOWEDGE, WS_POPUP, WS_THICKFRAME,
+            },
+        };
+        let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        // WS_POPUP: without it an overlapped window keeps a hidden frame inset in its client
+        // area even after WS_CAPTION / WS_THICKFRAME are gone.
+        let stripped = (style & !((WS_CAPTION.0 | WS_THICKFRAME.0) as isize)) | WS_POPUP.0 as isize;
+        if stripped != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, stripped);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let ex_stripped = ex & !(WS_EX_WINDOWEDGE.0 as isize);
+            if ex_stripped != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_stripped);
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            // tao sized the window as a framed one (client = requested size, outer = client +
+            // frame insets); without a frame the client is the whole window, so shrink the window
+            // back to the requested client size at the position the client had.
+            if !window.is_maximized() {
+                if let Some(p) = want_pos {
+                    // direct SetWindowPos: also makes tao / wry pick up the new client size
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        p.x,
+                        p.y,
+                        want_size.width as i32,
+                        want_size.height as i32,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+
+    let mut last_normal: Option<Geom> = saved;
+    let mut was_max = maximized;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -212,43 +340,41 @@ pub fn run(url: &str, data_dir: &Path, saved: Option<Geom>, mut on_close: Box<dy
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let scale = window.scale_factor();
-                if let Ok(p) = window.outer_position() {
-                    let lp = p.to_logical::<i32>(scale);
-                    let ls = window.inner_size().to_logical::<i32>(scale);
-                    if ls.width >= 300 && ls.height >= 200 && lp.x > -20000 && lp.y > -20000 {
-                        last = Some((lp.x, lp.y, ls.width, ls.height));
-                    }
-                }
-                on_close(last);
+                save_and_close(&window, last_normal, &mut *on_close);
                 *control_flow = ControlFlow::Exit;
             }
-            Event::WindowEvent {
-                event: WindowEvent::Moved(p),
-                ..
-            } => {
-                let lp = p.to_logical::<i32>(window.scale_factor());
-                if lp.x > -20000 && lp.y > -20000 {
-                    if let Some(g) = last {
-                        last = Some((lp.x, lp.y, g.2, g.3));
-                    } else {
-                        let ls = window.inner_size().to_logical::<i32>(window.scale_factor());
-                        last = Some((lp.x, lp.y, ls.width, ls.height));
+            Event::UserEvent(cmd) => match cmd {
+                Cmd::Drag => {
+                    let _ = window.drag_window();
+                }
+                Cmd::Min => window.set_minimized(true),
+                Cmd::Max => {
+                    let m = !window.is_maximized();
+                    window.set_maximized(m);
+                    if was_max != m {
+                        was_max = m;
+                        let _ = webview.evaluate_script(&format!("window.__winMax && window.__winMax({});", m));
                     }
                 }
-            }
+                Cmd::Close => {
+                    save_and_close(&window, last_normal, &mut *on_close);
+                    *control_flow = ControlFlow::Exit;
+                }
+            },
             Event::WindowEvent {
-                event: WindowEvent::Resized(sz),
+                event: WindowEvent::Moved(_) | WindowEvent::Resized(_),
                 ..
             } => {
-                let ls = sz.to_logical::<i32>(window.scale_factor());
-                if ls.width >= 300 && ls.height >= 200 {
-                    if let Some(g) = last {
-                        last = Some((g.0, g.1, ls.width, ls.height));
-                    } else if let Ok(p) = window.outer_position() {
-                        let lp = p.to_logical::<i32>(window.scale_factor());
-                        last = Some((lp.x, lp.y, ls.width, ls.height));
+                if !window.is_maximized() {
+                    if let Some(g) = visible_geom(&window) {
+                        last_normal = Some(g);
                     }
+                }
+                // maximize / restore can also come from the taskbar or a system drag gesture
+                let m = window.is_maximized();
+                if m != was_max {
+                    was_max = m;
+                    let _ = webview.evaluate_script(&format!("window.__winMax && window.__winMax({});", m));
                 }
             }
             _ => {}

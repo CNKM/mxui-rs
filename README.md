@@ -2,7 +2,7 @@
 
 MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
 
-界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置与大小；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），**无系统边框**：顶栏即标题栏（按住空白处拖动、双击最大化 / 还原），右上角是自绘的最小化 / 最大化(还原) / 关闭按钮；窗口透明、页面自绘 14px 圆角（圆角外深色遮罩，不露系统描边与投影），四边仍可拖动缩放。WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置、大小与最大化状态；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 
 ![首页：随机精选 + 机台列表](docs/screenshots/01-home.png)
 
@@ -12,25 +12,26 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wr
 | --- | --- |
 | ![封面网格](docs/screenshots/02-grid.png) | ![详情面板](docs/screenshots/03-detail.png) |
 
-| 设置（常规 / 路径 / MAME 选项 / 外观 / 关于） | MAME 选项（318 项，中文说明 + 分类页签） | 筛选 |
+| 设置（常规 / 路径 / MAME 选项 / 外观 / 关于） | MAME 选项（318 项，中文说明 + 分类页签） | 校验 ROM |
 | --- | --- | --- |
-| ![设置](docs/screenshots/04-settings.png) | ![MAME 选项](docs/screenshots/05-mame-ini.png) | ![筛选](docs/screenshots/06-filters.png) |
+| ![设置](docs/screenshots/04-settings.png) | ![MAME 选项](docs/screenshots/05-mame-ini.png) | ![校验 ROM](docs/screenshots/06-audit.png) |
 
 - 暗色极光玻璃拟态主题（Aurora / Ember / Matrix 三套可切）、Hero 随机精选卡片、虚拟滚动列表与封面网格、详情抽屉、图集灯箱。
 - 布局：左侧栏（游戏库 / 筛选树）可收起 / 展开（顶栏按钮），状态记入 `config.json`（`rail_collapsed`），下次启动保持；右侧上方是随机精选卡片（横跨整行），下方左边是游戏列表、右边是完整游戏详情。
 - Hero 卡片的「好玩度」用大拇指调节（👎 N 👍，-10 ~ 10，默认 0，可为负）：分数越高随机精选越容易抽到它，越低越难（权重 `2^(分数/2)`）；每次启动游戏累计游玩次数。
-- 列表工具栏一排：排序下拉框（名称 / 年份 / 厂商 / 好玩度 / 游玩次数 …，方向按字段自动）→ 🎲 随机（按当前搜索 / 筛选结果随机选一台并打开详情）→ 结果数 → 筛选 → 统计胶囊（累计游玩、平均好玩度 · 已评台数）。
-- 随机精选卡片：搜索时不再隐藏，改为从当前搜索结果里随机抽一台（「换一个」同样在结果里换）。
+- 列表工具栏一排：排序下拉框（名称 / 年份 / 厂商 / 好玩度 / 游玩次数 …，方向按字段自动）→ 搜索框 → 结果数；筛选统一在左侧栏（游戏库 / 筛选树）里选，搜索关键词以可清除的标签显示。
+- 随机精选卡片：搜索时不再隐藏，改为从当前搜索结果里随机抽一台（「换一个」带色子图标，同样在结果里换）。
+- 游戏行三行信息：中文名 + 英文名；ROM 名 · 类型标签（街机 / 家用机 / 系统 / 设备）· 年份 · 厂商 · 克隆自；分辨率与刷新率 · 驱动来源 · 即时存档 / 不可运行；右侧徽标（已玩、好玩度、驱动状态、ROM、CHD、采样、人数）。
 - 页面禁用右键菜单（输入框内保留）；重复启动 exe 只把已有窗口带到最前，不再开第二个窗口。
 
 ## 特性
 
-- **机台库**：后台运行 `mame.exe -listxml` 流式解析（quick-xml），一次性导入 SQLite（WAL），之后筛选 / 排序 / 分页 / 搜索全部走 SQL 索引；建库完成后自动 `VACUUM` + `PRAGMA optimize`。
+- **机台库**：后台运行 `mame.exe -listxml` 流式解析（quick-xml），一次性导入 SQLite（WAL），之后筛选 / 排序 / 分页 / 搜索全部走 SQL 索引；全量重建走批量写入（内存回滚日志、关闭 fsync、大页缓存），结束后恢复 WAL 并后台刷新统计，不再 `VACUUM`。
 - **资料 DAT**：`mameinfo.dat`、`messinfo.dat`、`command.dat`、`gameinit.dat`、`story.dat`、`sysinfo.dat`、`history.xml`、`scores3.htm`、`mame_cn.lst`（中文名，GBK/UTF‑8）自动导入；按文件签名增量重建。
 - **文件夹树**：全部 / 收藏 / 可运行 / 缺 ROM / 机台类型 / 模拟状态 / 特性 / 原版克隆 / 厂商 / 驱动来源 / 年份 / 玩家数 / 显示类型 / 分辨率 / 刷新率 / 声道 / 控制器 / CPU / 自定义 `folders/*.ini`。
-- **筛选**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD。
+- **筛选（左侧栏）**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD，全部收进左侧筛选树，工具栏不再单独放筛选按钮。
 - **图片/视频**：`icons/icons.zip`（`<romset>.ico`）、`snap/snap.zip`、`titles/titles.zip`、`snap/<romset>/0000.png` 及 `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` 目录；zip 内存索引 + 按需读取。
-- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录，按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。点「重新校验 ROM」弹出校验窗口：进度条在窗口里，完成后同一窗口显示校验结果（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台 · CHD 完整），并自动刷新列表与文件夹计数。
+- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录（单次读取直接解析中央目录，ZIP64 回退 zip crate；索引在 listxml / DAT 导入期间并行完成），按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。点「重新校验 ROM」弹出校验窗口：进度条在窗口里，完成后同一窗口显示校验结果（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台 · CHD 完整），并自动刷新列表与文件夹计数。
 - **启动 MAME**：`mame.exe <machine>`，自动拼接 `-rompath`（IPS 输出前置）、隐藏控制台窗口，启动后把游戏窗口带到最前；支持高级启动参数：`-state/-autosave/-record/-playback/-input_directory/-snapshot_directory/-nvram_directory/-mngwrite/-aviwrite/-wavwrite`、软件项、附加参数。
 - **IPS 补丁**：`ips/<machine>/*.ips` 与 `ips/<machine>.dat`，生成 `ipscache/roms/<machine>.zip`，下次启动自动生效。
 - **mame.ini 可视化编辑**：318 项按类型渲染（开关 / 数字 / 路径 / 文本 / 选择 / 多值）+ 中文说明，分「常用 / 显示 / 音频 / 输入 / 路径 / 系统 / 全部」页签，搜索匹配键名与说明；保存前备份 `mame.ini.mxui-rs.bak`；路径类选项带「浏览」目录选择器。
@@ -49,11 +50,11 @@ mxui-rs.exe --rebuild
 mxui-rs.exe --no-open         # 只起本地服务，不打开窗口
 ```
 
-- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。窗口默认 1500×940 逻辑像素居中；关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
-- **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`、`WEB\`（WebView2 用户数据目录）），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，约 2–3 分钟，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
+- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。无系统边框：去掉系统标题栏、边框、DWM 强调色描边与系统投影（WS_POPUP + 透明窗口），页面顶栏即标题栏（拖动 / 双击最大化），右上角自绘最小化 / 最大化(还原) / 关闭按钮经 WebView2 IPC 控制窗口，四边仍可拖动缩放；页面按 14px 圆角裁剪、圆角外用深色遮罩压暗，面板距窗口边仅 4–6px；窗口默认 1500×940 逻辑像素居中，关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`、最大化状态写入 `win_max`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+- **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`、`WEB\`（WebView2 用户数据目录）），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，8 核机器约 20–40 秒，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
 - **图标**：`assets/icon.ico`（多尺寸）写进 exe 资源，`web/icon.png` 为前端 favicon/品牌标。
 - **搜索**：名称 / 英文名 / 中文名 / 厂商，外加**中文拼音首字母**（如 `三国战纪` → `sgzj`）。
-- **性能**：SQLite 开启 `mmap_size=512MB` + 大页缓存；文件夹计数单遍扫描聚合 + 后台预热；美术 zip 索引后台预热；前端首屏取 300 条并预取两屏，分页带 `total` 跳过重复 `COUNT(*)`。
+- **性能**：准备游戏库分段提速——ROM 压缩包索引直接读中央目录（4KB 尾读 + 目录区一次读取，I/O 线程加倍）并与 listxml / DAT 导入并行；全量重建批量写入（关闭 WAL/fsync、256MB 页缓存）；DAT 按主键排序写入；ROM 校验零拷贝反序列化；SQLite 开启 `mmap_size=512MB` + 大页缓存；文件夹计数单遍扫描聚合 + 后台预热；美术 zip 索引后台预热；前端首屏取 300 条并预取两屏，分页带 `total` 跳过重复 `COUNT(*)`。
 - **MAME 目录**：只检查便携位置（`--mame` 参数 → 配置 → exe 所在目录及父目录 → `%MAME_DIR%` → PATH 中含 `mame.exe` 的目录）；都没有时界面弹窗「首次使用：请选择 MAME 目录」，保存后自动扫描建库。
 
 ## 构建

@@ -1,28 +1,34 @@
 use rusqlite::params;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use zip::ZipArchive;
 
+// The audit only reads a few fields of the stored `detail` JSON; borrowing strings straight
+// from that JSON avoids ~1M small allocations across the 50k machines.
 #[derive(Deserialize)]
-struct DRom {
-    name: String,
+struct DRom<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
     #[serde(default)]
     crc: u32,
     #[serde(default)]
     status: u8,
     #[serde(default)]
     optional: bool,
-    #[serde(default)]
-    merge: String,
+    #[serde(default, borrow)]
+    merge: Cow<'a, str>,
 }
 
 #[derive(Deserialize)]
-struct DDisk {
-    name: String,
+struct DDisk<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
     #[serde(default)]
     optional: bool,
     #[serde(default)]
@@ -30,13 +36,13 @@ struct DDisk {
 }
 
 #[derive(Deserialize)]
-struct DDetail {
-    #[serde(default)]
-    roms: Vec<DRom>,
-    #[serde(default)]
-    disks: Vec<DDisk>,
-    #[serde(default)]
-    samples: Vec<String>,
+struct DDetail<'a> {
+    #[serde(default, borrow)]
+    roms: Vec<DRom<'a>>,
+    #[serde(default, borrow)]
+    disks: Vec<DDisk<'a>>,
+    #[serde(default, borrow)]
+    samples: Vec<Cow<'a, str>>,
 }
 
 pub struct ZipIndex {
@@ -49,8 +55,100 @@ fn worker_count(items: usize) -> usize {
     n.clamp(1, 16).min(items.max(1))
 }
 
-fn index_zip(p: &Path) -> Option<(String, HashMap<String, (u32, u64)>)> {
-    let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+/// Zip central-directory parsing is dominated by I/O latency (one open + a couple of reads per
+/// archive), so run more threads than cores to keep the disk queue busy.
+fn io_worker_count(items: usize) -> usize {
+    let n = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(4);
+    (n * 2).clamp(4, 24).min(items.max(1))
+}
+
+fn zip_stem(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Read the zip central directory with two plain reads (tail + directory) and parse the
+/// entries straight from that buffer. The zip crate seeks to every entry's local header to
+/// build a ZipFile, which turns one archive into dozens of random reads; none of that data is
+/// needed here (name, CRC-32 and size all live in the central directory).
+/// Returns None for archives it does not handle (ZIP64, odd layouts) so the caller can fall
+/// back to the zip crate.
+fn index_zip_cd(p: &Path) -> Option<HashMap<String, (u32, u64)>> {
+    let mut f = File::open(p).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len < 22 {
+        return None;
+    }
+    let le16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let le32 = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    // End of central directory record: PK\x05\x06 (must end exactly at the end of the file).
+    // Read a small tail first — almost every zip has no archive comment, so a 4 KB read
+    // finds the record without pulling in the whole 64 KB comment window.
+    let mut tail_len = len.min(4096) as usize;
+    let mut tail = vec![0u8; tail_len];
+    let mut e = None;
+    loop {
+        f.seek(SeekFrom::Start(len - tail_len as u64)).ok()?;
+        f.read_exact(&mut tail).ok()?;
+        let mut i = tail.len() - 22;
+        loop {
+            if tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 && tail[i + 3] == 0x06
+                && i + 22 + le16(&tail, i + 20) == tail.len()
+            {
+                e = Some(i);
+                break;
+            }
+            if i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+        if e.is_some() || tail_len as u64 >= len {
+            break;
+        }
+        // long archive comment: retry with the full 64 KB window
+        tail_len = len.min(66_000) as usize;
+        tail = vec![0u8; tail_len];
+    }
+    let e = e?;
+    let count = le16(&tail, e + 10);
+    let cd_size = le32(&tail, e + 12) as u64;
+    let cd_off = le32(&tail, e + 16) as u64;
+    if count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_off == 0xFFFF_FFFF || cd_off + cd_size > len {
+        return None;
+    }
+    let mut cd = vec![0u8; cd_size as usize];
+    f.seek(SeekFrom::Start(cd_off)).ok()?;
+    f.read_exact(&mut cd).ok()?;
+    let mut map: HashMap<String, (u32, u64)> = HashMap::with_capacity(count);
+    let mut pos = 0usize;
+    for _ in 0..count {
+        if pos + 46 > cd.len() || &cd[pos..pos + 4] != b"PK\x01\x02" {
+            return None;
+        }
+        let crc = le32(&cd, pos + 16);
+        let usize_ = le32(&cd, pos + 24);
+        let nlen = le16(&cd, pos + 28);
+        let elen = le16(&cd, pos + 30);
+        let clen = le16(&cd, pos + 32);
+        if pos + 46 + nlen > cd.len() || usize_ == 0xFFFF_FFFF {
+            return None;
+        }
+        let raw = &cd[pos + 46..pos + 46 + nlen];
+        let name = if raw.iter().any(|b| b.is_ascii_uppercase() || *b == b'\\') {
+            String::from_utf8_lossy(raw).replace('\\', "/").to_ascii_lowercase()
+        } else {
+            String::from_utf8_lossy(raw).into_owned()
+        };
+        if !name.ends_with('/') {
+            map.entry(name).or_insert((crc, usize_ as u64));
+        }
+        pos += 46 + nlen + elen + clen;
+    }
+    Some(map)
+}
+
+/// Fallback: the zip crate (handles ZIP64 and unusual archives).
+fn index_zip_slow(p: &Path) -> Option<HashMap<String, (u32, u64)>> {
     let f = File::open(p).ok()?;
     let mut ar = ZipArchive::new(f).ok()?;
     let n = ar.len();
@@ -64,6 +162,12 @@ fn index_zip(p: &Path) -> Option<(String, HashMap<String, (u32, u64)>)> {
             map.entry(name).or_insert((zf.crc32(), zf.size()));
         }
     }
+    Some(map)
+}
+
+fn index_zip(p: &Path) -> Option<(String, HashMap<String, (u32, u64)>)> {
+    let stem = zip_stem(p);
+    let map = index_zip_cd(p).or_else(|| index_zip_slow(p))?;
     Some((stem, map))
 }
 
@@ -86,7 +190,7 @@ pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) ->
         progress(0, 0);
         return ZipIndex { zips: HashMap::new() };
     }
-    let threads = worker_count(total);
+    let threads = io_worker_count(total);
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let parts: Mutex<Vec<HashMap<String, HashMap<String, (u32, u64)>>>> = Mutex::new(Vec::new());
@@ -123,22 +227,6 @@ pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) ->
         }
     }
     ZipIndex { zips }
-}
-
-fn find_rom<'a>(
-    idx: &'a ZipIndex,
-    cands: &[String],
-    lookup: &str,
-) -> Option<(u32, u64)> {
-    let l = lookup.to_ascii_lowercase();
-    for c in cands {
-        if let Some(entries) = idx.zips.get(c) {
-            if let Some(v) = entries.get(&l) {
-                return Some(*v);
-            }
-        }
-    }
-    None
 }
 
 fn chd_exists(rom_dirs: &[PathBuf], names: &[String], disk: &str) -> bool {
@@ -180,10 +268,20 @@ pub fn run_audit(
     db: &crate::db::Db,
     rom_dirs: &[PathBuf],
     sample_dirs: &[PathBuf],
+    prebuilt: Option<std::thread::JoinHandle<ZipIndex>>,
     progress: &dyn Fn(&str, usize, usize),
 ) -> Result<(), String> {
-    progress("roms-index", 0, 0);
-    let idx = build_zip_index(rom_dirs, &|c, t| progress("roms-index", c, t));
+    let idx = match prebuilt {
+        Some(h) => {
+            // Built in the background while listxml / DAT import was running.
+            progress("roms-index", 1, 1);
+            h.join().unwrap_or_else(|_| build_zip_index(rom_dirs, &|c, t| progress("roms-index", c, t)))
+        }
+        None => {
+            progress("roms-index", 0, 0);
+            build_zip_index(rom_dirs, &|c, t| progress("roms-index", c, t))
+        }
+    };
 
     let c = db.conn().map_err(|e| e.to_string())?;
     let _ = c.execute("UPDATE machines SET audited=0", []);
@@ -225,31 +323,43 @@ pub fn run_audit(
                     }
                     let (id, name, cloneof, romof, sampleof, runnable, detail) = &rows[i];
                     let d: DDetail = serde_json::from_str(detail).unwrap_or(DDetail { roms: vec![], disks: vec![], samples: vec![] });
-                    let mut cands: Vec<String> = Vec::new();
-                    let nl = name.to_lowercase();
-                    cands.push(nl.clone());
-                    if !cloneof.is_empty() && !cands.contains(&cloneof.to_lowercase()) {
-                        cands.push(cloneof.to_lowercase());
+                    // Candidate zip stems in lookup order: own romset first, then cloneof/romof.
+                    let mut cands: Vec<String> = Vec::with_capacity(3);
+                    cands.push(name.to_ascii_lowercase());
+                    if !cloneof.is_empty() {
+                        let c = cloneof.to_ascii_lowercase();
+                        if !cands.contains(&c) {
+                            cands.push(c);
+                        }
                     }
-                    if !romof.is_empty() && !cands.contains(&romof.to_lowercase()) {
-                        cands.push(romof.to_lowercase());
+                    if !romof.is_empty() {
+                        let c = romof.to_ascii_lowercase();
+                        if !cands.contains(&c) {
+                            cands.push(c);
+                        }
                     }
                     let mut good = 0i64;
                     let mut bad = 0i64;
                     let mut missing = 0i64;
                     for rom in &d.roms {
-                        let lookup = if !rom.merge.is_empty() { rom.merge.as_str() } else { rom.name.as_str() };
-                        // if merged into parent, parents first; otherwise own first
-                        let ordered: Vec<String> = if !rom.merge.is_empty() {
-                            let mut v: Vec<String> = cands.iter().skip(1).cloned().collect();
-                            v.push(cands[0].clone());
-                            v
+                        let lookup: &str = if !rom.merge.is_empty() { &rom.merge } else { &rom.name };
+                        // listxml ROM names are lowercase; only pay for lowercasing when they are not
+                        let lowered: Cow<str> = if lookup.bytes().any(|b| b.is_ascii_uppercase()) {
+                            Cow::Owned(lookup.to_ascii_lowercase())
                         } else {
-                            cands.clone()
+                            Cow::Borrowed(lookup)
                         };
-                        match find_rom(&idx, &ordered, lookup) {
+                        // a ROM merged into the parent is looked up in the parents first
+                        let hit = if !rom.merge.is_empty() {
+                            cands.iter().skip(1).chain(cands.iter().take(1)).find_map(|c| {
+                                idx.zips.get(c.as_str()).and_then(|e| e.get(lowered.as_ref()))
+                            })
+                        } else {
+                            cands.iter().find_map(|c| idx.zips.get(c.as_str()).and_then(|e| e.get(lowered.as_ref())))
+                        };
+                        match hit {
                             Some((crc, _size)) => {
-                                if rom.crc == 0 || crc == rom.crc {
+                                if rom.crc == 0 || *crc == rom.crc {
                                     good += 1;
                                 } else {
                                     bad += 1;
@@ -266,7 +376,7 @@ pub fn run_audit(
                     }
                     let mut chd_good = 0i64;
                     for dk in &d.disks {
-                        if chd_exists(rom_dirs, &cands, &dk.name) {
+                        if chd_exists(rom_dirs, &cands, dk.name.as_ref()) {
                             chd_good += 1;
                         } else if dk.optional || dk.status == 2 {
                             chd_good += 1;
