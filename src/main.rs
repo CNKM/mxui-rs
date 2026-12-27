@@ -144,6 +144,7 @@ fn main() {
         folders_cache: Mutex::new(None),
         update: Mutex::new(Default::default()),
         art_warm_gen: std::sync::atomic::AtomicU64::new(0),
+        save_lock: Mutex::new(()),
     });
     // check GitHub for a newer release in the background (the UI polls /api/update)
     update::spawn_check(st.clone());
@@ -168,15 +169,14 @@ fn main() {
             }
         };
         rt.block_on(async move {
-            // everything slow stays off the UI thread: schema init + favorites import first, then the
-            // data import / ROM audit task (ensure_data spawns its own blocking task and returns)
+            // everything slow stays off the UI thread: schema init first, then the data import /
+            // ROM audit task (ensure_data spawns its own blocking task and returns)
             set_progress(&st_srv, "init", 0, 0);
             let st_db = st_srv.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 if let Err(e) = st_db.db.init() {
                     eprintln!("db init failed: {}", e);
                 }
-                library::import_mxui_favorites(&st_db);
             })
             .await;
             ensure_data(st_srv.clone(), force);
@@ -247,6 +247,7 @@ fn main() {
         let st_close = st.clone();
         // closing the window exits the process: save the window geometry and stop a running game
         let on_close: Box<dyn FnMut(Option<shell::Geom>, bool)> = Box::new(move |geom, maxed| {
+            let _save = st_close.save_lock.lock().unwrap();
             {
                 let mut c = st_close.cfg.write().unwrap();
                 let mut dirty = false;

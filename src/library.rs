@@ -129,6 +129,15 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
             return Err(format!("读取 MAME 机台列表失败（mame.exe -listxml{}）：{}", code, e));
         }
     };
+    // a clean XML stream is not enough: a non-zero exit code means MAME gave up mid-way, so
+    // never swap a possibly incomplete list into the live table
+    if let Ok(s) = &status {
+        if !s.success() {
+            st.db.abort_replace(&conn);
+            let code = s.code().map(|c| c.to_string()).unwrap_or_else(|| "未知".to_string());
+            return Err(format!("mame.exe -listxml 异常退出（退出码 {}），已放弃本次机台导入。", code));
+        }
+    }
     if !chunk.is_empty() {
         if let Err(e) = st.db.insert_machines_chunk(&mut conn, &chunk, &cn) {
             st.db.abort_replace(&conn);
@@ -352,7 +361,7 @@ pub fn spawn_audit(st: Arc<AppState>) -> bool {
                 st2.db.set_meta("audit_sig", &sig);
                 set_progress(&st2, "idle", 0, 0);
             }
-            Err(e) => crate::state::set_error(&st2, format!("校验 ROM 失败：{}", e)),
+            Err(e) => crate::state::set_audit_error(&st2, format!("校验 ROM 失败：{}", e)),
         }
         st2.auditing.store(false, Ordering::SeqCst);
     });
@@ -371,6 +380,11 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
         let st2 = st.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             set_progress(&st2, "init", 0, 0);
+            // never build while a manual ROM audit is running: the audit updates the machines
+            // rows while a rebuild swaps the machines table
+            while st2.auditing.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
             let cfg = st2.cfg.read().unwrap().clone();
             let exe = cfg.mame_exe_path();
             if !exe.is_file() {
@@ -463,26 +477,4 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             crate::api::spawn_art_warmer(st.clone());
         }
     });
-}
-
-/// Import favourites from an old `.MxUI/Favorite.ini` once (only when the DB has none yet).
-pub fn import_mxui_favorites(st: &AppState) {
-    let cfg = st.cfg.read().unwrap().clone();
-    let mame_dir = cfg.dir();
-    if !st.db.favorites().is_empty() {
-        return;
-    }
-    let p = mame_dir.join(".MxUI").join("Favorite.ini");
-    if p.is_file() {
-        let names = db::read_folder_file(&p);
-        let mut n = 0;
-        for name in names {
-            if st.db.set_favorite(&name, true).is_ok() {
-                n += 1;
-            }
-        }
-        if n > 0 {
-            eprintln!("imported {} favorites from .MxUI/Favorite.ini", n);
-        }
-    }
 }

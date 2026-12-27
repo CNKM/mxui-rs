@@ -30,6 +30,8 @@ pub struct AppState {
     pub update: Mutex<crate::update::UpdateState>,
     /// bumped whenever a new art warm thread is started (older ones exit)
     pub art_warm_gen: std::sync::atomic::AtomicU64,
+    /// serializes config-file writes (settings save, last-folder, last-machine, window geometry)
+    pub save_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -45,6 +47,18 @@ pub fn set_progress(st: &AppState, stage: &str, cur: u64, total: u64) {
         p.cur = cur;
         p.total = total;
         p.msg.clear();
+    }
+}
+
+/// Record a failed manual ROM audit (stage "audit-error" + message). Kept apart from the build
+/// failure stage so the startup overlay never reports an audit failure as "初始化失败" or offers
+/// a build retry for it.
+pub fn set_audit_error(st: &AppState, msg: impl Into<String>) {
+    if let Ok(mut p) = st.progress.lock() {
+        p.stage = "audit-error".to_string();
+        p.cur = 0;
+        p.total = 0;
+        p.msg = msg.into();
     }
 }
 

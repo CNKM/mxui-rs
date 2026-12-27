@@ -83,6 +83,9 @@ pub struct ArtStore {
     overrides: HashMap<String, String>,
     kinds: Mutex<HashMap<String, CachedKind>>,
     building: Mutex<usize>,
+    /// kinds that a thread is building right now: a second request for the same kind waits for
+    /// that build instead of scanning the same zips again
+    building_kinds: Mutex<std::collections::HashSet<String>>,
     build_cv: Condvar,
 }
 
@@ -93,6 +96,7 @@ impl ArtStore {
             overrides,
             kinds: Mutex::new(HashMap::new()),
             building: Mutex::new(0),
+            building_kinds: Mutex::new(std::collections::HashSet::new()),
             build_cv: Condvar::new(),
         }
     }
@@ -162,34 +166,49 @@ impl ArtStore {
     }
 
     fn index(&self, kind: &str) -> Option<Arc<KindIndex>> {
-        if let Ok(mut g) = self.kinds.lock() {
-            if let Some(c) = g.get_mut(kind) {
-                c.last_used = Instant::now();
-                return Some(c.index.clone());
+        loop {
+            if let Ok(mut g) = self.kinds.lock() {
+                if let Some(c) = g.get_mut(kind) {
+                    c.last_used = Instant::now();
+                    return Some(c.index.clone());
+                }
             }
-        }
-        // Build without holding the registry lock so other kinds stay usable, but never more
-        // than MAX_BUILDS at once (the warm thread and first requests share the same slots).
-        {
-            let mut n = self.building.lock().ok()?;
-            while *n >= MAX_BUILDS {
-                n = self.build_cv.wait(n).ok()?;
+            // one builder per kind: a second request for the same kind waits for that build and
+            // then finds it in the cache instead of scanning the zips a second time
+            {
+                let mut bk = self.building_kinds.lock().ok()?;
+                if bk.contains(kind) {
+                    let _ = self.build_cv.wait_timeout(bk, std::time::Duration::from_millis(50));
+                    continue;
+                }
+                bk.insert(kind.to_string());
             }
-            *n += 1;
+            // Build without holding the registry lock so other kinds stay usable, but never more
+            // than MAX_BUILDS at once (the warm thread and first requests share the same slots).
+            {
+                let mut n = self.building.lock().ok()?;
+                while *n >= MAX_BUILDS {
+                    n = self.build_cv.wait(n).ok()?;
+                }
+                *n += 1;
+            }
+            let built = self.build(kind);
+            if let Ok(mut n) = self.building.lock() {
+                *n = n.saturating_sub(1);
+            }
+            if let Ok(mut bk) = self.building_kinds.lock() {
+                bk.remove(kind);
+            }
+            self.build_cv.notify_all();
+            if let Ok(mut g) = self.kinds.lock() {
+                let now = Instant::now();
+                g.retain(|_, c| now.duration_since(c.last_used) < IDLE_EVICT);
+                let e = g.entry(kind.to_string()).or_insert_with(|| CachedKind { index: built.clone(), last_used: now });
+                e.last_used = now;
+                return Some(e.index.clone());
+            }
+            return Some(built);
         }
-        let built = self.build(kind);
-        if let Ok(mut n) = self.building.lock() {
-            *n = n.saturating_sub(1);
-        }
-        self.build_cv.notify_one();
-        if let Ok(mut g) = self.kinds.lock() {
-            let now = Instant::now();
-            g.retain(|_, c| now.duration_since(c.last_used) < IDLE_EVICT);
-            let e = g.entry(kind.to_string()).or_insert_with(|| CachedKind { index: built.clone(), last_used: now });
-            e.last_used = now;
-            return Some(e.index.clone());
-        }
-        Some(built)
     }
 
     /// Build one art index ahead of time (used by the background warm thread after the library

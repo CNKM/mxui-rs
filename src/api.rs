@@ -647,6 +647,7 @@ async fn api_run(State(st): State<Arc<AppState>>, Json(body): Json<RunBody>) -> 
     match run::spawn_mame(st.run.clone(), exe, mame_dir, cfg.hide_console, body.name.clone(), args).await {
             Ok(v) => {
                 st.db.record_play(&body.name);
+                let _save = st.save_lock.lock();
                 if let Ok(mut c) = st.cfg.write() {
                     c.last_machine = body.name.clone();
                     let _ = config::save(&c);
@@ -745,6 +746,9 @@ async fn api_settings_get(State(st): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Json<Config>) -> Response {
+    // serialize config writes: a last-folder / last-machine save must not be overwritten by the
+    // snapshot this request carries (and vice versa)
+    let _save = st.save_lock.lock().unwrap();
     let (old_dir, old_exe) = {
         let c = st.cfg.read().unwrap();
         (c.mame_dir.clone(), c.mame_exe.clone())
@@ -756,6 +760,10 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
         newcfg.win_y = c.win_y;
         newcfg.win_w = c.win_w;
         newcfg.win_h = c.win_h;
+        newcfg.win_max = c.win_max;
+        // fields owned by other writers: keep the running values, not the request snapshot
+        newcfg.last_folder = c.last_folder.clone();
+        newcfg.last_machine = c.last_machine.clone();
     }
     let path_changed = old_dir != newcfg.mame_dir || old_exe != newcfg.mame_exe;
     if path_changed {
@@ -799,15 +807,25 @@ struct LastFolderBody {
 /// Remember the folder the user is browsing so the next start restores it.
 async fn api_last_folder(State(st): State<Arc<AppState>>, Json(b): Json<LastFolderBody>) -> Response {
     let folder = b.folder.trim().to_string();
-    let cfg = {
-        let mut c = st.cfg.write().unwrap();
+    // serialized with the other config writers (settings save, last-machine save)
+    let _save = st.save_lock.lock().unwrap();
+    let prev = {
+        let c = st.cfg.read().unwrap();
         if c.last_folder == folder {
             return Json(json!({ "ok": true })).into_response();
         }
+        c.last_folder.clone()
+    };
+    let snapshot = {
+        let mut c = st.cfg.write().unwrap();
         c.last_folder = folder;
         c.clone()
     };
-    if let Err(e) = config::save(&cfg) {
+    if let Err(e) = config::save(&snapshot) {
+        // roll back so the running config keeps matching what is on disk
+        if let Ok(mut c) = st.cfg.write() {
+            c.last_folder = prev;
+        }
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
     Json(json!({ "ok": true })).into_response()

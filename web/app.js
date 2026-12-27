@@ -137,7 +137,7 @@ async function pollState() {
     const prog = st.progress || {};
     if (!st.mame_exe_exists) {
       setStatus('未找到 MAME，请打开设置', 'err');
-    } else if (prog.stage === 'error') {
+    } else if (prog.stage === 'error' || prog.stage === 'audit-error') {
       setStatus('出错：' + String(prog.msg || '未知错误').split('\n')[0].slice(0, 60), 'err');
     } else if (prog.stage && prog.stage !== 'idle') {
       setStatus(STAGE_LABEL[prog.stage] || prog.stage, 'busy');
@@ -459,7 +459,12 @@ async function fetchChunk(ci, gen) {
   } catch (e) {
     if (gen === listGen) toast('加载列表失败', e.message, 'err');
   } finally {
-    S.pending.delete(ci);
+    // the marker belongs to the generation that issued the request: a stale response must not
+    // clear the marker of the request that replaced it
+    if (gen === listGen) {
+      S.pending.delete(ci);
+      updateResultInfo(); // the empty state only shows once nothing is pending any more
+    }
   }
 }
 
@@ -1201,24 +1206,33 @@ function contextParams() {
   return p;
 }
 let heroSeq = 0; // only the newest loadHero() call may touch the hero card
+let heroAbort = null; // cancels the in-flight pick when a newer loadHero() starts
 async function loadHero() {
   const seq = ++heroSeq;
+  if (heroAbort) { try { heroAbort.abort(); } catch (e) { /* ignore */ } }
+  const ac = new AbortController();
+  heroAbort = ac;
+  const opts = { signal: ac.signal };
   $('#hero').classList.remove('hidden');
+  // a new pick is on its way: the game still shown on the card must not be launchable
+  const playBtn = $('#hero-play'), detailBtn = $('#hero-detail');
+  playBtn.disabled = true;
+  detailBtn.disabled = true;
   try {
     // No search: prefer a playable machine with full ROMs so the hero has art.
     // Searching: pick from the current search/filter result set, so the hero stays relevant and
     // never needs to hide while typing.
     let r;
     if (S.q.trim()) {
-      r = await api('/api/random?' + contextParams().toString());
+      r = await api('/api/random?' + contextParams().toString(), opts);
       if (seq !== heroSeq) return;
       if (!r.name) { $('#hero').classList.add('hidden'); S.heroName = null; return; }
     } else {
       const rf = (S.folder === 'all' || S.folder === 'available') ? 'available' : S.folder;
-      r = await api('/api/random?folder=' + encodeURIComponent(rf));
+      r = await api('/api/random?folder=' + encodeURIComponent(rf), opts);
       if (seq !== heroSeq) return;
       if (!r.name && rf !== S.folder) {
-        r = await api('/api/random?folder=' + encodeURIComponent(S.folder));
+        r = await api('/api/random?folder=' + encodeURIComponent(S.folder), opts);
         if (seq !== heroSeq) return;
       }
     }
@@ -1226,7 +1240,7 @@ async function loadHero() {
     if (!name) { $('#hero-title').textContent = '暂无游戏'; S.heroName = null; return; }
     S.heroName = name;
     showHeroRating(r.score ?? 5);
-    const d = await api('/api/game/' + encodeURIComponent(name));
+    const d = await api('/api/game/' + encodeURIComponent(name), opts);
     if (seq !== heroSeq) return;
     S.hero = d;
     const loc = d.localized || '';
@@ -1259,7 +1273,9 @@ async function loadHero() {
       <div class="stat-tile"><span>可运行</span><b>${fmtNum(availCount)}</b></div>
       <div class="stat-tile"><span>收藏</span><b>${fmtNum(favCount)}</b></div>
       <div class="stat-tile"><span>上次运行</span><b style="font-size:12px">${esc((st.config && st.config.last_machine) || '—')}</b></div>`;
-  } catch (e) { /* ignore */ }
+  } catch (e) { /* ignore */ } finally {
+    if (seq === heroSeq) { playBtn.disabled = false; detailBtn.disabled = false; }
+  }
 }
 $('#hero-play').addEventListener('click', () => { if (S.heroName) runMachine(S.heroName); });
 $('#hero-detail').addEventListener('click', () => { if (S.heroName) selectMachine(S.heroName); });
@@ -1333,13 +1349,16 @@ document.addEventListener('contextmenu', (e) => {
 
 /* ---------------- top bar events ---------------- */
 $('#search').addEventListener('input', debounce(onSearchInput, 200));
+// the hero pick scans every matching machine on the server: wait for a typing pause before
+// asking for a new one (the list itself still follows the 200 ms debounce)
+const heroAfterSearch = debounce(loadHero, 450);
 function onSearchInput() {
   const v = $('#search').value;
   S.q = v;
   $('.search-wrap').classList.toggle('has-text', !!v);
   renderFilterChips();
   reloadList();
-  loadHero();
+  heroAfterSearch();
 }
 $('#search-clear').addEventListener('click', () => { $('#search').value = ''; onSearchInput(); $('#search').focus(); });
 document.addEventListener('keydown', (e) => {
@@ -1361,6 +1380,7 @@ function stepSelection(delta) {
   for (const [i, r] of S.cache) if (r.n === S.selected) { idx = i; break; }
   if (idx < 0 && Number.isFinite(S.selIdx)) idx = S.selIdx; // selected row may have been evicted from the cache
   if (idx < 0) idx = 0; else idx = Math.max(0, Math.min(S.total - 1, idx + delta));
+  S.selIdx = idx; // keep the fallback position in sync with keyboard moves too
   const r = S.cache.get(idx);
   const wrap = $('#list-wrap');
   const targetTop = S.view === 'list' ? idx * ROW_H : Math.floor(idx / Math.max(1, gridCols())) * 226;
@@ -1431,7 +1451,7 @@ function updateAuditModal(st, prog) {
   const stageEl = $('#audit-stage');
   if (!stageEl) return;
   const bar = $('#audit-bar'), fill = $('#audit-fill'), pctEl = $('#audit-pct'), res = $('#audit-result');
-  if (prog && prog.stage === 'error') {
+  if (prog && (prog.stage === 'error' || prog.stage === 'audit-error')) {
     // the audit failed: show the reason, never pretend it finished with the old summary
     auditUi.seen = true; auditUi.done = true;
     bar.classList.remove('indet');

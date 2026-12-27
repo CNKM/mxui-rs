@@ -65,7 +65,7 @@ function updateBootModal(st, prog) {
   const busy = !!st.busy;
   const noMame = !st.mame_exe_exists;
   const err = prog && prog.stage === 'error' ? (prog.msg || '未知错误') : '';
-  const active = prog && prog.stage && prog.stage !== 'idle' && prog.stage !== 'error';
+  const active = prog && prog.stage && prog.stage !== 'idle' && prog.stage !== 'error' && prog.stage !== 'audit-error';
   const $ = (s) => el.querySelector(s);
   if (!busy && !noMame && !err && st.machine_count > 0) { hideBootModal(); return; }
   const actions = $('#boot-actions'), bar = $('#boot-bar'), fill = $('#boot-fill');

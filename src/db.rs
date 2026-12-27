@@ -1169,6 +1169,10 @@ fn build_where(q: &GamesQuery) -> (Vec<String>, Vec<String>) {
 /// Small deterministic PRNG seeded from the clock (xorshift-free splitmix64).
 struct SplitMix64(u64);
 impl SplitMix64 {
+    #[cfg(test)]
+    fn from_seed(seed: u64) -> Self {
+        SplitMix64(seed)
+    }
     fn from_time() -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
         SplitMix64(nanos ^ (now_secs() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -1187,16 +1191,21 @@ impl SplitMix64 {
 }
 
 /// Weighted random pick over a stream of names (single pass, no name vector): weight =
-/// 2^(score/2) (0 -> 1, every +2 doubles, every -2 halves). Exponential race / Gumbel-max:
-/// argmax_i (-ln(u_i) / w_i) is distributed exactly like the weighted pick.
+/// 2^(score/2) (0 -> 1, every +2 doubles, every -2 halves). Exponential race: with
+/// E_i = -ln(u_i) ~ Exp(1), the index minimizing E_i / w_i is exactly the weighted pick
+/// (P(i) = w_i / sum(w)) — a higher score means a smaller key, i.e. a higher chance.
 fn weighted_pick_stream<I: Iterator<Item = String>>(names: I, ratings: &HashMap<String, i64>) -> Option<String> {
     let mut rng = SplitMix64::from_time();
+    weighted_pick_stream_with(names, ratings, &mut rng)
+}
+
+fn weighted_pick_stream_with<I: Iterator<Item = String>>(names: I, ratings: &HashMap<String, i64>, rng: &mut SplitMix64) -> Option<String> {
     let mut best: Option<(String, f64)> = None;
     for name in names {
         let score = ratings.get(&name).copied().unwrap_or(0);
         let w = 2f64.powf(score as f64 / 2.0);
         let key = -rng.next_f64().ln() / w;
-        if best.as_ref().map_or(true, |(_, k)| key > *k) {
+        if best.as_ref().map_or(true, |(_, k)| key < *k) {
             best = Some((name, key));
         }
     }
@@ -1232,4 +1241,67 @@ fn load_name_i64(c: &rusqlite::Connection, table: &str, col: &str, names: &[Stri
         };
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ratings(pairs: &[(&str, i64)]) -> HashMap<String, i64> {
+        pairs.iter().map(|(n, s)| (n.to_string(), *s)).collect()
+    }
+
+    /// Share of draws that picked the first entry of `pairs`, with a fixed seed.
+    fn share_first(pairs: &[(&str, i64)], draws: usize) -> f64 {
+        let r = ratings(pairs);
+        let names: Vec<String> = pairs.iter().map(|(n, _)| n.to_string()).collect();
+        let mut rng = SplitMix64::from_seed(0x5EED_1234_ABCD_9876);
+        let mut hits = 0usize;
+        for _ in 0..draws {
+            if weighted_pick_stream_with(names.clone().into_iter(), &r, &mut rng).as_deref() == Some(pairs[0].0) {
+                hits += 1;
+            }
+        }
+        hits as f64 / draws as f64
+    }
+
+    #[test]
+    fn weighted_pick_prefers_higher_rating() {
+        // score 4 -> weight 2^2 = 4 vs score 0 -> weight 1: P(hi) = 4/5 = 0.8
+        let p = share_first(&[("hi", 4), ("lo", 0)], 20_000);
+        assert!((p - 0.8).abs() < 0.02, "P(hi) = {}", p);
+    }
+
+    #[test]
+    fn weighted_pick_penalizes_negative_rating() {
+        // score -4 -> weight 0.25 vs score 0 -> weight 1: P(first) = 1/1.25 = 0.8
+        let p = share_first(&[("zero", 0), ("bad", -4)], 20_000);
+        assert!((p - 0.8).abs() < 0.02, "P(zero) = {}", p);
+    }
+
+    #[test]
+    fn weighted_pick_three_way_and_edges() {
+        let r = ratings(&[("a", 2), ("b", 0), ("c", 0)]); // weights 2 : 1 : 1
+        let names = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let mut rng = SplitMix64::from_seed(42);
+        let (mut a, mut b, mut c) = (0usize, 0usize, 0usize);
+        let n = 30_000;
+        for _ in 0..n {
+            match weighted_pick_stream_with(names.clone().into_iter(), &r, &mut rng).as_deref() {
+                Some("a") => a += 1,
+                Some("b") => b += 1,
+                Some("c") => c += 1,
+                _ => {}
+            }
+        }
+        assert!((a as f64 / n as f64 - 0.5).abs() < 0.02, "P(a) = {}", a as f64 / n as f64);
+        assert!((b as f64 / n as f64 - 0.25).abs() < 0.02, "P(b) = {}", b as f64 / n as f64);
+        assert!((c as f64 / n as f64 - 0.25).abs() < 0.02, "P(c) = {}", c as f64 / n as f64);
+        let empty: Vec<String> = Vec::new();
+        assert!(weighted_pick_stream_with(empty.into_iter(), &r, &mut rng).is_none());
+        assert_eq!(
+            weighted_pick_stream_with(vec!["x".to_string()].into_iter(), &r, &mut rng).as_deref(),
+            Some("x")
+        );
+    }
 }
