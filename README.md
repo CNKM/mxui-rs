@@ -31,7 +31,7 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wr
 - **文件夹树**：全部 / 收藏 / 可运行 / 缺 ROM / 机台类型 / 模拟状态 / 特性 / 原版克隆 / 厂商 / 驱动来源 / 年份 / 玩家数 / 显示类型 / 分辨率 / 刷新率 / 声道 / 控制器 / CPU / 自定义 `folders/*.ini`。
 - **筛选（左侧栏）**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD，全部收进左侧筛选树（各分类默认折叠，点箭头展开），工具栏不再单独放筛选按钮。
 - **图片/视频**：`icons/icons.zip`（`<romset>.ico`）、`snap/snap.zip`、`titles/titles.zip`、`snap/<romset>/0000.png` 及 `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` 目录；zip 内存索引 + 按需读取。
-- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录（单次读取直接解析中央目录，ZIP64 回退 zip crate；索引在 listxml / DAT 导入期间并行完成），按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。点「重新校验 ROM」弹出校验窗口：进度条在窗口里，完成后同一窗口显示校验结果（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台 · CHD 完整），并自动刷新列表与文件夹计数。
+- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录（单次读取直接解析中央目录，ZIP64 回退 zip crate；索引在 listxml / DAT 导入期间并行完成），按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。点「重新校验 ROM」弹出校验窗口：进度条在窗口里（校验中窗口不能关闭，无 ×、底部按钮为「校验中…」），完成后同一窗口显示校验结果，按钮变为「关闭」（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台 · CHD 完整），并自动刷新列表与文件夹计数。
 - **启动 MAME**：`mame.exe <machine>`，自动拼接 `-rompath`（IPS 输出前置）、隐藏控制台窗口，启动后把游戏窗口带到最前；支持高级启动参数：`-state/-autosave/-record/-playback/-input_directory/-snapshot_directory/-nvram_directory/-mngwrite/-aviwrite/-wavwrite`、软件项、附加参数。
 - **IPS 补丁**：`ips/<machine>/*.ips` 与 `ips/<machine>.dat`，生成 `ipscache/roms/<machine>.zip`，下次启动自动生效。
 - **mame.ini 可视化编辑**：318 项按类型渲染（开关 / 数字 / 路径 / 文本 / 选择 / 多值）+ 中文说明，分「常用 / 显示 / 音频 / 输入 / 路径 / 系统 / 全部」页签，搜索匹配键名与说明；保存前备份 `mame.ini.mxui-rs.bak`；路径类选项带「浏览」目录选择器。

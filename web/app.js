@@ -84,7 +84,9 @@ function openModal(html, { wide = false, onClose = null, cls = '' } = {}) {
   enhanceControls(back);
   return back;
 }
-function closeModal() {
+let modalLocked = false; // true while a modal must stay open (e.g. ROM audit in progress)
+function closeModal(force = false) {
+  if (modalLocked && !force) return;
   closeCSelect();
   const root = $('#modal-root');
   const last = root.lastElementChild;
@@ -241,7 +243,7 @@ async function loadFolders() {
   } catch (e) { /* ignore */ }
 }
 
-function L(zh, en) { return (S.cfg && S.cfg.lang === 'en') ? en : zh; }
+function L(zh) { return zh; } // interface is Chinese only (the old language option was removed)
 
 const FOLDER_ICONS = {
   all: '◈', favorite: '★', available: '▶', unavailable: '◌',
@@ -1036,7 +1038,6 @@ async function openSettings(tab = 'general') {
   const draft = JSON.parse(JSON.stringify(cfg));
   const harvest = () => {
     const g = (id) => body.querySelector(id);
-    if (g('#st-lang')) draft.lang = g('#st-lang').value;
     if (g('#st-view')) draft.view = g('#st-view').value;
     if (g('#st-hide')) draft.hide_console = g('#st-hide').checked;
     if (g('#st-audit')) draft.auto_audit = g('#st-audit').checked;
@@ -1052,13 +1053,11 @@ async function openSettings(tab = 'general') {
     m.querySelector('#set-save').style.display = curTab === 'about' ? 'none' : '';
     if (curTab === 'general') {
       body.innerHTML = `
-      <div class="form-row"><div class="fl">界面语言<small>文件夹分类名称切换</small></div><select id="st-lang"><option value="zh">简体中文</option><option value="en">English</option></select></div>
       <div class="form-row"><div class="fl">默认视图</div><select id="st-view"><option value="list">列表</option><option value="grid">封面网格</option></select></div>
       <div class="form-row"><div class="fl">隐藏 MAME 控制台窗口</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
       <div class="form-row"><div class="fl">启动后自动校验 ROM<small>扫描 rompath 下 zip 并校验 CRC</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
       <div class="form-row"><div class="fl">MAME 附加参数<small>每次启动都会附加，如 -skip_gameinfo -nothrottle</small></div><input id="st-extra" type="text" value="${esc(draft.extra_args || '')}"></div>`;
-      body.querySelector('#st-lang').value = draft.lang || 'zh';
-      body.querySelector('#st-view').value = draft.view || 'list';
+        body.querySelector('#st-view').value = draft.view || 'list';
       body.querySelector('#st-hide').checked = draft.hide_console !== false;
       body.querySelector('#st-audit').checked = draft.auto_audit !== false;
     } else if (curTab === 'paths') {
@@ -1334,17 +1333,24 @@ $('#sort').addEventListener('change', (e) => { S.sort = e.target.value; S.asc = 
 /* ---------------- 校验 ROM 弹窗 ---------------- */
 const auditUi = { open: false, seen: false, done: false, t0: 0 };
 function openAuditModal() {
-  if ($('#modal-root').lastElementChild) closeModal();
+  if ($('#modal-root').lastElementChild) closeModal(true);
   const html = `
-    <div class="modal-head"><h3>校验 ROM</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+    <div class="modal-head"><h3>校验 ROM</h3></div>
     <div class="modal-body">
       <div class="boot-stage"><span id="audit-stage">正在启动校验…</span><span class="bs-pct" id="audit-pct"></span></div>
       <div class="boot-bar indet" id="audit-bar"><i id="audit-fill"></i></div>
       <div class="audit-result hidden" id="audit-result"></div>
     </div>
-    <div class="modal-foot"><button class="btn primary" onclick="closeModal()">关闭</button></div>`;
+    <div class="modal-foot"><button class="btn primary" id="audit-close" disabled>校验中…</button></div>`;
   auditUi.open = true; auditUi.seen = false; auditUi.done = false; auditUi.t0 = Date.now();
-  openModal(html, { cls: 'audit-modal', onClose: () => { auditUi.open = false; } });
+  modalLocked = true; // stay open until the result is on screen
+  const m = openModal(html, { cls: 'audit-modal', onClose: () => { auditUi.open = false; modalLocked = false; } });
+  m.querySelector('#audit-close').addEventListener('click', () => closeModal());
+}
+function unlockAudit() {
+  modalLocked = false;
+  const btn = $('#audit-close');
+  if (btn) { btn.disabled = false; btn.textContent = '关闭'; }
 }
 function showAuditResult(sm, note) {
   const res = $('#audit-result');
@@ -1394,6 +1400,7 @@ function updateAuditModal(st, prog) {
   stageEl.textContent = '校验完成';
   pctEl.textContent = '';
   showAuditResult(st.audit_summary);
+  unlockAudit();
 }
 $('#btn-audit').addEventListener('click', async () => {
   const b = $('#btn-audit'); b.classList.add('spin');
@@ -1401,6 +1408,7 @@ $('#btn-audit').addEventListener('click', async () => {
   try { await api('/api/audit', { method: 'POST' }); pollState(); } catch (e) {
     const res = $('#audit-result');
     if (res) { res.innerHTML = `<div class="ar-title">校验失败</div><div class="ar-note">${esc(e.message)}</div>`; res.classList.remove('hidden'); }
+    unlockAudit();
     toast('校验失败', e.message, 'err');
   }
   setTimeout(() => b.classList.remove('spin'), 4000);
