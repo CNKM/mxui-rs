@@ -1,8 +1,8 @@
 # MXUI·RS
 
-MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
+MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
 
-界面由**系统默认浏览器的应用窗口**承载（Chromium 系 `--app=URL`，无地址栏、无标签栏，用浏览器自己的档案；其它浏览器退回普通标签页），不内嵌 WebView、不在程序目录写任何浏览器文件。关闭窗口即退出进程。
+界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置与大小；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 
 ![首页：随机精选 + 机台列表](docs/screenshots/01-home.png)
 
@@ -21,7 +21,7 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文
 - Hero 卡片的「好玩度」用大拇指调节（👎 N 👍，-10 ~ 10，默认 0，可为负）：分数越高随机精选越容易抽到它，越低越难（权重 `2^(分数/2)`）；每次启动游戏累计游玩次数。
 - 列表工具栏一排：排序下拉框（名称 / 年份 / 厂商 / 好玩度 / 游玩次数 …，方向按字段自动）→ 🎲 随机（按当前搜索 / 筛选结果随机选一台并打开详情）→ 结果数 → 筛选 → 统计胶囊（累计游玩、平均好玩度 · 已评台数）。
 - 随机精选卡片：搜索时不再隐藏，改为从当前搜索结果里随机抽一台（「换一个」同样在结果里换）。
-- 页面禁用浏览器右键菜单（输入框内保留）；重复启动 exe 只唤出已有窗口，不再开第二个窗口。
+- 页面禁用右键菜单（输入框内保留）；重复启动 exe 只把已有窗口带到最前，不再开第二个窗口。
 
 ## 特性
 
@@ -40,18 +40,17 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文
 ## 运行
 
 ```powershell
-# 直接运行（首次启动弹窗选择 MAME 目录，随后自动扫描 mame.exe -listxml 自建数据库；界面在系统默认浏览器应用窗口打开）
+# 直接运行（首次启动弹窗选择 MAME 目录，随后自动扫描 mame.exe -listxml 自建数据库；界面在 WebView2 原生窗口打开）
 mxui-rs.exe
 
 # 指定 MAME 目录 / 端口 / 强制重建索引
 mxui-rs.exe --mame "G:\Game\Emue\Mame" --port 17890
 mxui-rs.exe --rebuild
-mxui-rs.exe --print-browser   # 打印探测到的默认浏览器（含是否 Chromium）后退出
 mxui-rs.exe --no-open         # 只起本地服务，不打开窗口
 ```
 
-- **界面外壳**：系统默认浏览器应用窗口。Windows 从注册表 `HKCU\...\UrlAssociations\http\UserChoice` → `ProgId` → `HKCR\<ProgId>\shell\open\command` 解析 exe（兜底 `App Paths`）；Linux 用 `xdg-settings get default-web-browser` → `.desktop` 的 `Exec=`（兜底 `$BROWSER`、`PATH`）。Chromium 系（Edge / Chrome / Brave / Vivaldi …）以 `--app=URL` 打开无地址栏窗口，出现后居中为 1500×940 逻辑尺寸；关闭时记住窗口的位置与大小（`config.json` 的 `win_x/win_y/win_w/win_h`），下次启动直接恢复；Firefox 等退回普通标签页。`MXUI_BROWSER=<exe>` 可覆盖探测结果。
-- **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，约 2–3 分钟，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
+- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。窗口默认 1500×940 逻辑像素居中；关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+- **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`、`WEB\`（WebView2 用户数据目录）），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，约 2–3 分钟，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
 - **图标**：`assets/icon.ico`（多尺寸）写进 exe 资源，`web/icon.png` 为前端 favicon/品牌标。
 - **搜索**：名称 / 英文名 / 中文名 / 厂商，外加**中文拼音首字母**（如 `三国战纪` → `sgzj`）。
 - **性能**：SQLite 开启 `mmap_size=512MB` + 大页缓存；文件夹计数单遍扫描聚合 + 后台预热；美术 zip 索引后台预热；前端首屏取 300 条并预取两屏，分页带 `total` 跳过重复 `COUNT(*)`。
@@ -71,7 +70,10 @@ debug 构建与 release 一样是 Windows GUI 子系统，不弹控制台窗口�
 
 ```
 src/
-  main.rs      启动、AppState、后台任务（-listxml 导入 / DAT 导入 / ROM 校验）、单实例检测
+  main.rs      启动参数、单实例检测、HTTP 服务线程、窗口外壳接线
+  state.rs     AppState、进度（Progress）
+  library.rs   -listxml 导入、DAT 导入、ROM 校验调度、后台建库任务
+  shell.rs     WebView2 原生窗口（tao + wry，用户数据目录 data\WEB）、游戏窗口置前、单实例唤出窗口
   config.rs    配置（<exe>\data\config.json）与 MAME 目录探测
   pinyin.rs    汉字 → 拼音首字母表（供中文拼音搜索）
   mameini.rs   mame.ini 解析/保存（保留注释与分区）
@@ -81,7 +83,6 @@ src/
   art.rs       图片/视频 zip 索引与读取
   audit.rs     rompath zip 中央目录索引 + CRC 校验（merge/clone/romof/CHD/samples）
   run.rs       MAME 启动参数构造、进程管理、IPS 补丁应用、游戏窗口置前
-  browser.rs   默认浏览器探测、--app 应用窗口打开、居中、窗口枚举/置前
   api.rs       HTTP API（axum）与静态资源（rust-embed 内嵌 web/）、仅本机来源校验
 web/
   index.html   页面骨架
@@ -103,6 +104,7 @@ docs/
 | --- | --- |
 | `<exe>\data\config.json` | 启动时（首次/配置变化）、保存设置、收藏/上次运行机台 |
 | `<exe>\data\mxui.db`（+ `-wal`/`-shm` 临时文件） | 导入机台/DAT、ROM 校验结果、收藏、游玩次数、好玩度 |
+| `<exe>\data\WEB\` | WebView2 用户数据目录（缓存/GPU 缓存等，首次开窗自动生成） |
 | `<mame_dir>\mame.ini`（另备份 `mame.ini.mxui-rs.bak`） | 仅在设置 → MAME 选项里点「保存设置」时 |
 | `<mame_dir>\ipscache\roms\<romset>.zip`、`ipscache\cfg\` | 仅在应用 IPS 补丁时 |
 

@@ -62,7 +62,7 @@ a { color: var(--accent); }
 ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .24); background-clip: content-box; border: 2px solid transparent; }
 
 /* ---------- aurora background ---------- */
-.bg-aurora { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: radial-gradient(1200px 800px at 70% -10%, #101a33 0%, transparent 60%), radial-gradient(900px 700px at 0% 100%, #14112b 0%, transparent 60%), var(--bg0); }
+.bg-aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: radial-gradient(1200px 800px at 70% -10%, #101a33 0%, transparent 60%), radial-gradient(900px 700px at 0% 100%, #14112b 0%, transparent 60%), var(--bg0); }
 .blob { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .42; will-change: transform; }
 .b1 { width: 46vw; height: 46vw; left: -12vw; top: -18vw; background: radial-gradient(circle, #0891b2, transparent 65%); animation: drift1 26s ease-in-out infinite alternate; }
 .b2 { width: 40vw; height: 40vw; right: -10vw; top: 8vh; background: radial-gradient(circle, #6d28d9, transparent 65%); animation: drift2 32s ease-in-out infinite alternate; }
@@ -170,13 +170,15 @@ a { color: var(--accent); }
 .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 8px; }
 
 /* hero */
-.hero { position: relative; border-radius: var(--r-lg); overflow: hidden; min-height: 178px; display: flex; align-items: stretch; isolation: isolate; transition: min-height .3s var(--ease); }
+.hero { position: relative; border-radius: var(--r-lg); overflow: hidden; min-height: 178px; display: flex; align-items: stretch; isolation: isolate; flex: none; transition: min-height .3s var(--ease); }
 .hero::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; background: conic-gradient(from var(--ang, 0deg), rgba(34, 211, 238, .7), rgba(129, 140, 248, .25), rgba(232, 121, 249, .65), rgba(34, 211, 238, .7)); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; opacity: .55; animation: ang 9s linear infinite; pointer-events: none; z-index: 3; }
 @property --ang { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
 @keyframes ang { to { --ang: 360deg; } }
 .hero-art { position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center 30%; opacity: .5; filter: saturate(1.15); transition: background-image .4s, opacity .4s; }
 .hero-scrim { position: absolute; inset: 0; z-index: 1; background: linear-gradient(90deg, rgba(4, 6, 12, .96) 0%, rgba(4, 6, 12, .82) 38%, rgba(4, 6, 12, .25) 72%, rgba(4, 6, 12, .55) 100%); }
-.hero-body { position: relative; z-index: 2; padding: 20px 24px; display: flex; flex-direction: column; justify-content: center; gap: 6px; max-width: 71%; }
+.hero-body { position: relative; z-index: 2; padding: 20px 24px; display: flex; flex-direction: column; justify-content: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.hero-body > * { flex: none; }
+.hero-sub:empty { display: none; }
 .hero-eyebrow { font-size: 10.5px; letter-spacing: 2.4px; color: var(--accent); font-weight: 700; }
 .hero-title { margin: 0; font-size: 30px; line-height: 1.12; font-weight: 800; letter-spacing: -.3px; text-shadow: 0 4px 30px rgba(0, 0, 0, .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .hero-sub { color: var(--txt-2); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -193,7 +195,7 @@ a { color: var(--accent); }
 .hero-rate .rate-score { min-width: 30px; text-align: center; font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--txt); white-space: nowrap; }
 .hero-rate .rate-score.hi { color: #a7f3d0; }
 .hero-rate .rate-score.lo { color: #fecdd3; }
-.hero-stats { position: absolute; right: 16px; top: 16px; bottom: 16px; z-index: 2; display: flex; flex-direction: column; justify-content: center; gap: 8px; width: 168px; }
+.hero-stats { position: relative; z-index: 2; flex: none; width: 168px; margin: 16px 16px 16px 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .stat-tile { padding: 8px 12px; border-radius: 13px; background: rgba(6, 9, 18, .55); border: 1px solid var(--line); backdrop-filter: blur(12px); display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .stat-tile b { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .stat-tile span { font-size: 11px; color: var(--txt-3); }

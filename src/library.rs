@@ -1,0 +1,341 @@
+//! Library build pipeline: `mame -listxml` import, DAT import, ROM audit scheduling and the
+//! background "ensure data" task. Everything here is independent from the window shell.
+
+use crate::audit;
+use crate::dats;
+use crate::db;
+use crate::listxml;
+use crate::mameini::MameIni;
+use crate::state::{set_progress, AppState};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+pub fn file_sig(p: &Path) -> String {
+    match std::fs::metadata(p) {
+        Ok(m) => {
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{}:{}:{}", p.to_string_lossy(), m.len(), mt)
+        }
+        Err(_) => format!("{}:missing", p.to_string_lossy()),
+    }
+}
+
+fn cn_file_path(mame_dir: &Path) -> Option<PathBuf> {
+    let cands = [
+        mame_dir.join("Lang").join("Chinese_Simplified").join("mame_cn_utf8.lst"),
+        mame_dir.join("Lang").join("Chinese_Simplified").join("mame_cn.lst"),
+        mame_dir.join("mame_cn_utf8.lst"),
+        mame_dir.join("mame_cn.lst"),
+        mame_dir.join("lang").join("Chinese_Simplified").join("mame_cn.lst"),
+    ];
+    cands.into_iter().find(|p| p.is_file())
+}
+
+fn load_cn(mame_dir: &Path) -> HashMap<String, String> {
+    if let Some(p) = cn_file_path(mame_dir) {
+        if let Some(t) = dats::read_text_file(&p) {
+            return dats::parse_cn_lst(&t);
+        }
+    }
+    HashMap::new()
+}
+
+/// Run `mame -listxml`, parse, import into SQLite.
+fn import_listxml_blocking(st: &AppState) {
+    let cfg = st.cfg.read().unwrap().clone();
+    let exe = cfg.mame_exe_path();
+    let mame_dir = cfg.dir();
+    if !exe.is_file() {
+        set_progress(st, "idle", 0, 0);
+        return;
+    }
+    set_progress(st, "listxml", 0, 0);
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("-listxml");
+    cmd.current_dir(&mame_dir);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            set_progress(st, "idle", 0, 0);
+            return;
+        }
+    };
+    let stdout = child.stdout.take();
+    let parsed = match stdout {
+        Some(so) => {
+            let br = std::io::BufReader::with_capacity(1 << 20, so);
+            listxml::parse_listxml(br, |n| {
+                set_progress(st, "listxml", n as u64, 0);
+            })
+        }
+        None => Err("no stdout".to_string()),
+    };
+    let _ = child.wait();
+    let (build, machines) = match parsed {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("listxml parse error: {}", e);
+            set_progress(st, "idle", 0, 0);
+            return;
+        }
+    };
+    set_progress(st, "db-import", 0, machines.len() as u64);
+    let cn = load_cn(&mame_dir);
+    let sig = file_sig(&exe);
+    if let Err(e) = st.db.replace_machines(&machines, &build, &sig, &cn) {
+        eprintln!("db import error: {}", e);
+    }
+    let _ = st.db.import_cn(&cn);
+    set_progress(st, "idle", 0, 0);
+}
+
+/// Import all DAT files into SQLite if they changed.
+fn import_dats_blocking(st: &AppState) {
+    let cfg = st.cfg.read().unwrap().clone();
+    let mame_dir = cfg.dir();
+    let ddir = mame_dir.join("dats");
+    let files: Vec<(&str, PathBuf)> = vec![
+        ("mameinfo", ddir.join("mameinfo.dat")),
+        ("messinfo", ddir.join("messinfo.dat")),
+        ("command", ddir.join("command.dat")),
+        ("gameinit", ddir.join("gameinit.dat")),
+        ("story", ddir.join("story.dat")),
+        ("sysinfo", ddir.join("sysinfo.dat")),
+        ("history", ddir.join("history.xml")),
+        ("scores", ddir.join("scores3.htm")),
+        ("cn", cn_file_path(&mame_dir).unwrap_or_else(|| ddir.join("mame_cn.lst"))),
+    ];
+    let mut sig_parts: Vec<String> = Vec::new();
+    for (_, p) in &files {
+        sig_parts.push(file_sig(p));
+    }
+    let sig = sig_parts.join("|");
+    if st.db.get_meta("dats_sig").as_deref() == Some(sig.as_str()) {
+        return;
+    }
+    set_progress(st, "dats", 0, files.len() as u64);
+    // Parse every DAT concurrently (they are independent files), then import the results
+    // sequentially — SQLite is single-writer.
+    let hist_path = ddir.join("history.xml");
+    let sc_path = ddir.join("scores3.htm");
+    let (info_map, small_maps, hist, scores, cn) = std::thread::scope(|s| {
+        let h_info = s.spawn(|| {
+            let mut map: HashMap<String, String> = HashMap::new();
+            for (name, p) in &files {
+                if *name == "mameinfo" || *name == "messinfo" {
+                    if let Some(t) = dats::read_text_file(p) {
+                        for (names, body) in dats::parse_info_dat(&t) {
+                            for n in names {
+                                map.entry(n).or_insert_with(|| body.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            map
+        });
+        let h_small = s.spawn(|| {
+            let mut out: Vec<(&str, HashMap<String, String>)> = Vec::new();
+            for (name, p) in &files {
+                if matches!(*name, "command" | "gameinit" | "story" | "sysinfo") {
+                    if let Some(t) = dats::read_text_file(p) {
+                        let mut map: HashMap<String, String> = HashMap::new();
+                        for (names, body) in dats::parse_info_dat(&t) {
+                            for n in names {
+                                map.entry(n).or_insert_with(|| body.clone());
+                            }
+                        }
+                        if !map.is_empty() {
+                            out.push((name, map));
+                        }
+                    }
+                }
+            }
+            out
+        });
+        let h_hist = s.spawn(|| if hist_path.is_file() { Some(dats::parse_history_xml(&hist_path)) } else { None });
+        let h_scores = s.spawn(|| {
+            if sc_path.is_file() {
+                dats::read_text_file(&sc_path).map(|t| dats::parse_scores_html(&t))
+            } else {
+                None
+            }
+        });
+        let h_cn = s.spawn(|| load_cn(&mame_dir));
+        (
+            h_info.join().unwrap_or_default(),
+            h_small.join().unwrap_or_default(),
+            h_hist.join().ok().flatten(),
+            h_scores.join().ok().flatten(),
+            h_cn.join().unwrap_or_default(),
+        )
+    });
+    let total_steps = files.len() as u64;
+    let mut i = 0u64;
+    if !info_map.is_empty() {
+        let _ = st.db.import_dat_map("mameinfo", &info_map);
+    }
+    i += 1;
+    set_progress(st, "dats", i, total_steps);
+    for (name, map) in &small_maps {
+        let _ = st.db.import_dat_map(name, map);
+        i += 1;
+        set_progress(st, "dats", i, total_steps);
+    }
+    if let Some(h) = hist {
+        let _ = st.db.import_dat_map("history", &h.machines);
+        let _ = st.db.import_sw_history(&h.software);
+    }
+    i += 1;
+    set_progress(st, "dats", i, total_steps);
+    if let Some(map) = scores {
+        let _ = st.db.import_dat_map("scores", &map);
+    }
+    i += 1;
+    set_progress(st, "dats", i, total_steps);
+    let _ = st.db.import_cn(&cn);
+    st.db.set_meta("dats_sig", &sig);
+    set_progress(st, "idle", 0, 0);
+}
+
+/// Cheap signature of the rom directories (zip count + total size + newest mtime).
+pub fn audit_sig(mame_dir: &Path, ini: &MameIni) -> String {
+    let rom_dirs = audit::rom_dirs_from_ini(ini, mame_dir);
+    let mut parts: Vec<String> = Vec::new();
+    for d in &rom_dirs {
+        let mut count = 0usize;
+        let mut sum = 0u64;
+        let mut maxmt = 0u64;
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().map(|x| x.eq_ignore_ascii_case("zip")).unwrap_or(false) {
+                    count += 1;
+                    if let Ok(m) = p.metadata() {
+                        sum = sum.wrapping_add(m.len());
+                        if let Ok(t) = m.modified() {
+                            if let Ok(dd) = t.duration_since(UNIX_EPOCH) {
+                                maxmt = maxmt.max(dd.as_secs());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        parts.push(format!("{}:{}:{}:{}", d.to_string_lossy(), count, sum, maxmt));
+    }
+    parts.join("|")
+}
+
+/// Kick off a ROM audit in the background (progress goes through `set_progress`).
+pub fn spawn_audit(st: Arc<AppState>) {
+    let st2 = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = st2.cfg.read().unwrap().clone();
+        let mame_dir = cfg.dir();
+        let ini = MameIni::load(&mame_dir.join("mame.ini"));
+        let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
+        let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
+        let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, &|stage, cur, total| {
+            set_progress(&st2, stage, cur as u64, total as u64);
+        });
+        match r {
+            Ok(_) => {
+                let sig = audit_sig(&mame_dir, &ini);
+                st2.db.set_meta("audit_sig", &sig);
+            }
+            Err(e) => eprintln!("audit error: {}", e),
+        }
+        set_progress(&st2, "idle", 0, 0);
+    });
+}
+
+/// Ensure DB is populated; runs in background.
+pub fn ensure_data(st: Arc<AppState>, force: bool) {
+    if st.busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let st2 = st.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let cfg = st2.cfg.read().unwrap().clone();
+            let exe = cfg.mame_exe_path();
+            let sig = file_sig(&exe);
+            let have = st2.db.machine_count();
+            let need_import = force || have == 0 || st2.db.get_meta("mame_sig").as_deref() != Some(sig.as_str());
+            if need_import {
+                import_listxml_blocking(&st2);
+            }
+            import_dats_blocking(&st2);
+            let mame_dir = cfg.dir();
+            let ini = MameIni::load(&mame_dir.join("mame.ini"));
+            let asig = audit_sig(&mame_dir, &ini);
+            let audit_stale = st2.db.get_meta("audit_at").is_none()
+                || st2.db.get_meta("audit_sig").as_deref() != Some(asig.as_str())
+                || need_import;
+            if (cfg.auto_audit && audit_stale) || force {
+                let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
+                let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
+                set_progress(&st2, "audit", 0, 0);
+                let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, &|stage, cur, total| {
+                    set_progress(&st2, stage, cur as u64, total as u64);
+                });
+                match r {
+                    Ok(_) => st2.db.set_meta("audit_sig", &asig),
+                    Err(e) => eprintln!("audit error: {}", e),
+                }
+            }
+            // After a full (re)build, compact the database automatically — no user action needed:
+            // VACUUM + PRAGMA optimize + WAL checkpoint(TRUNCATE).
+            if need_import {
+                set_progress(&st2, "compact", 0, 0);
+                if let Err(e) = st2.db.compact() {
+                    eprintln!("compact error: {}", e);
+                }
+            }
+            set_progress(&st2, "idle", 0, 0);
+        })
+        .await;
+        if let Err(e) = res {
+            eprintln!("background task join error: {}", e);
+        }
+        st.busy.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Import favourites from an old `.MxUI/Favorite.ini` once (only when the DB has none yet).
+pub fn import_mxui_favorites(st: &AppState) {
+    let cfg = st.cfg.read().unwrap().clone();
+    let mame_dir = cfg.dir();
+    if !st.db.favorites().is_empty() {
+        return;
+    }
+    let p = mame_dir.join(".MxUI").join("Favorite.ini");
+    if p.is_file() {
+        let names = db::read_folder_file(&p);
+        let mut n = 0;
+        for name in names {
+            if st.db.set_favorite(&name, true).is_ok() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            eprintln!("imported {} favorites from .MxUI/Favorite.ini", n);
+        }
+    }
+}

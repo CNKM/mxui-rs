@@ -172,7 +172,7 @@ pub async fn spawn_mame(
     {
         // The game window must come to the front; the browser app window must not stay on top.
         let fpid = pid;
-        tokio::task::spawn_blocking(move || crate::browser::focus_process_window(fpid));
+        tokio::task::spawn_blocking(move || crate::shell::focus_process_window(fpid));
     }
     let started = now_secs();
     {
