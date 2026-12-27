@@ -580,7 +580,7 @@ fn main() {
     let mut app_window: Option<isize> = None;
     if browser_auto && !no_open {
         // snapshot existing windows with the same title so only the *new* app window is moved
-        let before = browser::windows_with_title("MXUI");
+            let before = browser::chromium_windows();
         match browser::open_app_window(&url) {
             Some(b) => {
                 println!("opened in app window: {} (chromium={})", b.exe.display(), b.chromium);

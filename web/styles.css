@@ -484,7 +484,12 @@ select.native-hidden { display: none !important; }
 
 .stepper { display: inline-flex; align-items: center; height: 34px; border-radius: 11px; background: rgba(0, 0, 0, .32); border: 1px solid var(--line); overflow: hidden; transition: border-color .16s, box-shadow .16s; }
 .stepper:focus-within { border-color: rgba(34, 211, 238, .55); box-shadow: 0 0 0 3px rgba(34, 211, 238, .1); }
-.stp-btn { width: 30px; height: 100%; display: grid; place-items: center; flex: none; color: var(--txt-2); font-size: 15px; line-height: 1; background: rgba(255, 255, 255, .04); transition: background .14s, color .14s; }
+/* settings rows are a 400px grid column: let the stepper fill it (buttons at both ends, number centered)
+   instead of stretching with the − number + lumped at the left and dead space on the right */
+.form-row > .stepper { width: 100%; }
+.form-row > .stepper .stp-btn { width: 38px; }
+.form-row > .stepper input[type=number], .form-row > .stepper input[type=text] { flex: 1 1 auto; width: auto; min-width: 0; }
+.stp-btn { width: 30px; height: 100%; display: grid; place-items: center; flex: none; color: var(--txt-2); font-size: 16px; line-height: 1; background: rgba(255, 255, 255, .04); transition: background .14s, color .14s; }
 .stp-btn:hover { background: rgba(34, 211, 238, .16); color: var(--accent); }
 .stp-btn:active { background: rgba(34, 211, 238, .28); }
 .stepper input[type=number], .stepper input[type=text] { width: 82px; height: 100%; padding: 0 6px; border: none; background: transparent; text-align: center; font-size: 13px; font-family: var(--mono); outline: none; -moz-appearance: textfield; appearance: textfield; }

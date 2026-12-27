@@ -57,16 +57,14 @@ pub fn open_app_window(url: &str) -> Option<Browser> {
     Some(b)
 }
 
-/// HWNDs (as isize) of visible top-level windows whose title contains `hint`. Take this snapshot
-/// *before* launching the app window so the centring step can tell the new window apart from
-/// any other window that happens to share the same title (e.g. an embedded-WebView instance).
+/// Every top-level Chromium browser window (class `Chrome_WidgetWin_1`), visible or hidden.
 #[cfg(windows)]
-pub fn windows_with_title(hint: &str) -> Vec<isize> {
-    platform::windows_with_title(hint)
+pub fn chromium_windows() -> Vec<isize> {
+    platform::chromium_windows()
 }
 
 #[cfg(not(windows))]
-pub fn windows_with_title(_hint: &str) -> Vec<isize> {
+pub fn chromium_windows() -> Vec<isize> {
     Vec::new()
 }
 
@@ -253,43 +251,40 @@ mod platform {
         Some((w, h, x, y))
     }
 
-    /// Visible top-level windows whose title contains `hint`.
-    pub fn windows_with_title(hint: &str) -> Vec<isize> {
+    /// Poll for a *new* Chromium window (class `Chrome_WidgetWin_1`, HWND not in `exclude`)
+    /// and centre it on the primary monitor's work area at 1500x940 DIP. Used for browser app
+    /// windows (`--app`), because Chromium ignores `--window-position` when a browser instance
+    /// is already running.
+    /// All top-level Chromium browser windows (class `Chrome_WidgetWin_1`), visible or hidden.
+    /// Snapshot before launching the browser so only the *new* app window is moved.
+    pub fn chromium_windows() -> Vec<isize> {
         use windows::core::BOOL;
         use windows::Win32::Foundation::{HWND, LPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
-
-        struct Ctx<'a> {
-            hint: &'a str,
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW};
+        struct Ctx {
             out: Vec<isize>,
         }
         unsafe extern "system" fn proc(hwnd: HWND, lp: LPARAM) -> BOOL {
             let ctx = &mut *(lp.0 as *mut Ctx);
-            if IsWindowVisible(hwnd).as_bool() {
-                let mut buf = [0u16; 256];
-                let n = GetWindowTextW(hwnd, &mut buf);
-                if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).contains(ctx.hint) {
-                    ctx.out.push(hwnd.0 as isize);
-                }
+            let mut buf = [0u16; 64];
+            let n = GetClassNameW(hwnd, &mut buf);
+            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "Chrome_WidgetWin_1" {
+                ctx.out.push(hwnd.0 as isize);
             }
             BOOL(1)
         }
-        let mut ctx = Ctx { hint, out: Vec::new() };
+        let mut ctx = Ctx { out: Vec::new() };
         unsafe {
             let _ = EnumWindows(Some(proc), LPARAM(&mut ctx as *mut Ctx as isize));
         }
         ctx.out
     }
 
-    /// Poll for a *new* visible top-level window (title contains `hint`, HWND not in `exclude`)
-    /// and centre it on the primary monitor's work area at 1500x940 DIP. Used for browser app
-    /// windows (`--app`), because Chromium ignores `--window-position` when a browser instance
-    /// is already running.
     pub fn center_window_by_title(hint: &str, alt_hint: &str, exclude: &[isize]) -> Option<isize> {
         use windows::core::BOOL;
         use windows::Win32::Foundation::{HWND, LPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowTextW, IsWindowVisible, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            EnumWindows, GetClassNameW, GetWindowTextW, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
         };
 
         struct Ctx<'a> {
@@ -304,25 +299,27 @@ mod platform {
             if ctx.exclude.contains(&raw) {
                 return BOOL(1);
             }
-            if IsWindowVisible(hwnd).as_bool() {
-                let mut buf = [0u16; 256];
-                let n = GetWindowTextW(hwnd, &mut buf);
-                if n > 0 {
-                    let t = String::from_utf16_lossy(&buf[..n as usize]);
-                    // the new app window is titled with its URL while the page is still loading and
-                    // only becomes "MXUI·RS" once the document is parsed; accept either right away
-                    if t.contains(ctx.hint) || (!ctx.alt_hint.is_empty() && t.contains(ctx.alt_hint)) {
-                        ctx.found = raw;
-                        return BOOL(0);
-                    }
-                }
+            // Chromium creates the app window hidden at its default bounds (top-left, its own size)
+            // and only shows it ~50 ms later — long before any title or page is set. Match the new
+            // window by class so it can be positioned while it is still invisible: it then appears
+            // directly at its final centred geometry with no flash/jump at all.
+            let mut cb = [0u16; 64];
+            let cn = GetClassNameW(hwnd, &mut cb);
+            let is_chromium = cn > 0 && String::from_utf16_lossy(&cb[..cn as usize]) == "Chrome_WidgetWin_1";
+            let mut buf = [0u16; 256];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            let title_hit = n > 0 && {
+                let t = String::from_utf16_lossy(&buf[..n as usize]);
+                t.contains(ctx.hint) || (!ctx.alt_hint.is_empty() && t.contains(ctx.alt_hint))
+            };
+            if is_chromium || title_hit {
+                ctx.found = raw;
+                return BOOL(0);
             }
             BOOL(1)
         }
 
-        // tight polling: the window is already visible when we find it, so every extra millisecond
-        // before SetWindowPos is a visible "flash" at the browser's default position
-        for _ in 0..200 {
+        for _ in 0..400 {
             let mut ctx = Ctx { hint, alt_hint, exclude, found: 0 };
             unsafe {
                 let _ = EnumWindows(Some(proc), LPARAM(&mut ctx as *mut Ctx as isize));
@@ -330,7 +327,7 @@ mod platform {
             if ctx.found != 0 {
                 let hwnd = HWND(ctx.found as *mut core::ffi::c_void);
                 if let Some((al, at, aw, ah)) = work_area_phys() {
-                    // same logical size as the built-in WebView window (1500 x 940 DIP), clamped
+                    // 1500 x 940 DIP, clamped to the work area
                     let dpi = unsafe { GetDpiForSystem() };
                     let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
                     let cw = ((1500.0 * scale).round() as i32).min(aw);
@@ -343,7 +340,7 @@ mod platform {
                 }
                 return Some(ctx.found);
             }
-            std::thread::sleep(std::time::Duration::from_millis(40));
+            std::thread::sleep(std::time::Duration::from_millis(12));
         }
         None
     }
