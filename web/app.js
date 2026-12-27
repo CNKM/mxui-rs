@@ -752,6 +752,12 @@ function renderDetail() {
     <button class="btn primary" id="d-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>${L('开始游戏', 'Play')}</button>
     <button class="btn ghost icon-only" id="d-adv" title="高级启动（存档/录像/参数）">⚙</button>
     <button class="btn ghost icon-only" id="d-ips" title="IPS 补丁">✦</button>
+    <div class="hero-rate d-rate" id="d-rate" title="好玩度（-10 ~ 10，默认 0）：大拇指朝上 +1，朝下 -1；越高，随机精选越容易抽到它；越低越难抽到，可以为负数">
+      <span class="rate-label">好玩度</span>
+      <button class="rate-btn down" id="d-rate-down" title="不好玩（好玩度 -1，随机到的概率降低）"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg></button>
+      <b class="rate-score" id="d-rate-score">0</b>
+      <button class="rate-btn up" id="d-rate-up" title="好玩（好玩度 +1，随机到的概率提高）"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66-.23-.45-.52-.86-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg></button>
+    </div>
   </div>
   <div class="d-tabs">
     ${tabBtn('art', '图集')}${tabBtn('overview', '概览')}${tabBtn('info', '资料')}${tabBtn('roms', 'ROM')}${tabBtn('details', '详情')}
@@ -764,6 +770,9 @@ function renderDetail() {
   $('#d-play').addEventListener('click', () => runMachine(d.name));
   $('#d-adv').addEventListener('click', () => openRunAdvance(d.name));
   $('#d-ips').addEventListener('click', () => openIps(d.name));
+  showDetailRating(d.score ?? 0);
+  $('#d-rate-down').addEventListener('click', () => rateDetail(-1));
+  $('#d-rate-up').addEventListener('click', () => rateDetail(1));
   $$('.d-tab', $('#detail-inner')).forEach((b) => b.addEventListener('click', () => { S.detailTab = b.dataset.tab; $$('.d-tab', $('#detail-inner')).forEach((x) => x.classList.toggle('active', x === b)); renderDetailBody(); }));
   renderDetailBody();
 }
@@ -1209,6 +1218,36 @@ $('#btn-random').addEventListener('click', async () => {
   } catch (e) { toast('随机失败', e.message, 'err'); }
   finally { b.disabled = false; }
 });
+function showDetailRating(score) {
+  const el = $('#d-rate-score');
+  if (!el) return;
+  el.textContent = score;
+  el.classList.toggle('hi', score > 0);
+  el.classList.toggle('lo', score < 0);
+  $('#d-rate-down').disabled = score <= -10;
+  $('#d-rate-up').disabled = score >= 10;
+}
+async function rateDetail(delta) {
+  if (!S.detail) return;
+  const name = S.detail.name;
+  try {
+    const r = await api('/api/random/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, delta }) });
+    if (r.ok) {
+      S.detail.score = r.score;
+      showDetailRating(r.score);
+      if (S.heroName === name) showHeroRating(r.score);
+      toast(`好玩度 ${r.score}`, r.score > 0 ? '越高，随机精选越容易抽到它' : r.score < 0 ? '越低，随机到的概率越低' : '默认（0）', 'ok');
+      const row = document.querySelector(`#list-items [data-name="${CSS.escape(name)}"]`);
+      if (row) {
+        const b = row.querySelector('.badge.ok, .badge.bad');
+        if (r.score !== 0) {
+          const html = `好玩度 ${r.score}`;
+          if (b) { b.textContent = html; b.className = 'badge ' + (r.score > 0 ? 'ok' : 'bad'); }
+        } else if (b && /^好玩度/.test(b.textContent)) { b.remove(); }
+      }
+    }
+  } catch (e) { toast('调整失败', e.message, 'err'); }
+}
 function showHeroRating(score) {
   const el = $('#rate-score');
   el.textContent = score;

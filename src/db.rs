@@ -735,7 +735,7 @@ impl Db {
 
     pub fn machine_detail(&self, name: &str) -> Result<Option<Value>, String> {
         let c = self.conn().map_err(|e| e.to_string())?;
-        let row = c
+        let mut row = c
             .query_row(
                 "SELECT name,description,localized,year,manufacturer,sourcefile,cloneof,romof,sampleof,mtype,isbios,isdevice,ismechanical,runnable,drv_status,drv_emu,savestate,players,coins,channels,disp_type,disp_rotate,disp_w,disp_h,refresh,roms_total,roms_good,roms_bad,chds_total,chds_good,samples_ok,has_chd,has_sample,has_sw,has_slot,has_dip,audited,available,detail,ctrl,cpus FROM machines WHERE name=?1",
                 params![name],
@@ -783,6 +783,18 @@ impl Db {
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        if let Some(v) = row.as_mut() {
+            let score: i64 = c
+                .query_row(
+                    "SELECT COALESCE((SELECT score FROM rating WHERE name=?1), 0)",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("score".into(), json!(score));
+            }
+        }
         Ok(row)
     }
 
