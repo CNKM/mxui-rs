@@ -765,6 +765,11 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
         newcfg.last_folder = c.last_folder.clone();
         newcfg.last_machine = c.last_machine.clone();
     }
+    // bounds the UI relies on: the icon size range and the two supported views
+    newcfg.icon_size = newcfg.icon_size.clamp(config::ICON_MIN, config::ICON_MAX);
+    if newcfg.view != "grid" {
+        newcfg.view = "list".to_string();
+    }
     let path_changed = old_dir != newcfg.mame_dir || old_exe != newcfg.mame_exe;
     if path_changed {
         // never accept a MAME folder without the executable: the user would just sit in front of

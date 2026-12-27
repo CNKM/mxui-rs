@@ -36,6 +36,7 @@ function syncAboutBadge() {
   const u = S.update;
   if (!u) { btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true; return; }
   const st = u.status;
+  btn.title = st === 'error' ? ('检测失败：' + (u.error || '未知错误') + '（点击重试）') : '检查更新 / 立即更新';
   if (st === 'downloading') {
     btn.textContent = `更新中 ${updPct(u)}%`; btn.className = 'upd-badge busy'; btn.disabled = true;
   } else if (st === 'ready') {

@@ -1,6 +1,8 @@
 //! Update check + self-update against the GitHub release feed.
 //!
-//! Network access goes through WinHTTP (system TLS / proxy, no extra crates). The feed URL can be
+//! Network access goes through WinHTTP without restricting the route: a direct connection is tried
+//! first and the system proxy (automatic proxy / WPAD) is the fallback, so the check works whether
+//! or not a proxy is running. The feed URL can be
 //! overridden with `MXUI_RS_UPDATE_URL` for testing against a local feed.
 
 use crate::state::AppState;
@@ -378,8 +380,37 @@ fn download_asset(
 
 /* ---------------- HTTP (WinHTTP) ---------------- */
 
+/// Fetch `url` without pinning the route: direct first, then through the system proxy when the
+/// direct attempt fails before any byte arrived (so `sink` never sees a half response).
 #[cfg(windows)]
 fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> Result<(u32, u64), String> {
+    use windows::Win32::Networking::WinHttp::*;
+    let mut wrote = false;
+    let res = {
+        let mut wrapped = |b: &[u8]| {
+            wrote = true;
+            sink(b);
+        };
+        http_get_via(WINHTTP_ACCESS_TYPE_NO_PROXY, 5000, url, headers, &mut wrapped)
+    };
+    match res {
+        Ok(v) => Ok(v),
+        Err(direct) if wrote => Err(direct),
+        Err(direct) => match http_get_via(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 8000, url, headers, sink) {
+            Ok(v) => Ok(v),
+            Err(proxy) => Err(format!("{}（系统代理：{}）", direct, proxy)),
+        },
+    }
+}
+
+#[cfg(windows)]
+fn http_get_via(
+    access: windows::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE,
+    connect_ms: i32,
+    url: &str,
+    headers: &str,
+    sink: &mut dyn FnMut(&[u8]),
+) -> Result<(u32, u64), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::*;
 
@@ -401,7 +432,7 @@ fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> Result<(u3
         let agent = wide("mxui-rs");
         let session = Handle(WinHttpOpen(
             PCWSTR(agent.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            access,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -409,7 +440,7 @@ fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> Result<(u3
         if session.0.is_null() {
             return Err("初始化网络组件失败".into());
         }
-        let _ = WinHttpSetTimeouts(session.0, 8000, 8000, 15000, 30000);
+        let _ = WinHttpSetTimeouts(session.0, connect_ms, connect_ms, 15000, 30000);
 
         let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
             (true, r)

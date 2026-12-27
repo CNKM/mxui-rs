@@ -25,7 +25,8 @@
   --r-md: 9px;
   --r-sm: 7px;
   --shadow: 0 20px 60px rgba(0, 0, 0, .45);
-  --row-h: 78px;
+  --icon-size: 32px; /* list row icon size (settings: 24-96 px) */
+  --row-h: calc(var(--icon-size) + 28px);
   --rail-w: 268px;
   --detail-w: 410px;
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -260,9 +261,9 @@ a { color: var(--accent); }
 .row:hover { background: rgba(255, 255, 255, .065); border-color: var(--line); }
 .row.sel { background: linear-gradient(90deg, rgba(34, 211, 238, .16), rgba(129, 140, 248, .1) 55%, rgba(255, 255, 255, .03)); border-color: rgba(34, 211, 238, .42); box-shadow: 0 0 0 1px rgba(34, 211, 238, .12), 0 10px 30px rgba(8, 47, 73, .35); }
 .row.sel::before { content: ""; position: absolute; left: -1px; top: 18%; bottom: 18%; width: 3px; border-radius: 4px; background: var(--grad); box-shadow: 0 0 12px rgba(34, 211, 238, .9); }
-.row-ico { width: 50px; height: 50px; border-radius: 9px; overflow: hidden; flex: none; background: linear-gradient(135deg, #16203a, #1d1533); border: 1px solid var(--line); display: grid; place-items: center; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
+.row-ico { width: var(--icon-size); height: var(--icon-size); border-radius: 9px; overflow: hidden; flex: none; background: linear-gradient(135deg, #16203a, #1d1533); border: 1px solid var(--line); display: grid; place-items: center; box-shadow: 0 4px 14px rgba(0, 0, 0, .3); }
 .row-ico img { width: 100%; height: 100%; object-fit: contain; image-rendering: auto; }
-.row-ico .fallback { font-weight: 800; font-size: 18px; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; text-transform: uppercase; }
+.row-ico .fallback { font-weight: 800; font-size: calc(var(--icon-size) * 0.36); background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; text-transform: uppercase; }
 .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .row-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .row-title .t { font-size: 14.5px; font-weight: 650; color: var(--txt); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

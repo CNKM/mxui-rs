@@ -78,7 +78,7 @@ impl Default for Config {
             lang: "zh".to_string(),
             theme: "aurora".to_string(),
             view: "list".to_string(),
-            icon_size: 36,
+            icon_size: ICON_DEFAULT,
             hide_console: true,
             extra_args: String::new(),
             last_machine: String::new(),
@@ -92,6 +92,21 @@ impl Default for Config {
             win_w: 0,
             win_h: 0,
             win_max: false,
+        }
+    }
+}
+
+/// Bounds for `icon_size` (list row icon, px): the settings page and the API use the same range.
+pub const ICON_MIN: u32 = 24;
+pub const ICON_MAX: u32 = 96;
+pub const ICON_DEFAULT: u32 = 32;
+
+impl Config {
+    /// Fix values that an old or hand-edited config.json may carry.
+    pub fn normalize(&mut self) {
+        self.icon_size = self.icon_size.clamp(ICON_MIN, ICON_MAX);
+        if self.view != "grid" {
+            self.view = "list".to_string();
         }
     }
 }
@@ -118,7 +133,8 @@ pub fn db_path() -> PathBuf {
 pub fn load() -> Config {
     let p = config_path();
     if let Ok(s) = std::fs::read_to_string(&p) {
-        if let Ok(c) = serde_json::from_str::<Config>(&s) {
+        if let Ok(mut c) = serde_json::from_str::<Config>(&s) {
+            c.normalize();
             return c;
         }
     }

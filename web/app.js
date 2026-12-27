@@ -27,7 +27,24 @@ async function api(path, opts) {
   return r.text();
 }
 
-const ROW_H = 78;
+const ICON_MIN = 24, ICON_MAX = 96, ICON_DEFAULT = 32;
+let ROW_H = ICON_DEFAULT + 28; // list row height in px = icon size + 28 (kept in sync with --row-h by applyIconSize)
+let iconSize = ICON_DEFAULT; // live list icon size in px (what the settings page edits)
+function clampIconSize(v) {
+  const n = Math.round(Number(v));
+  return Math.max(ICON_MIN, Math.min(ICON_MAX, Number.isFinite(n) ? n : ICON_DEFAULT));
+}
+// single source of truth for the list icon size: CSS vars for the rows, ROW_H for the virtual list
+function applyIconSize(v) {
+  const px = clampIconSize(v);
+  const changed = px !== iconSize;
+  iconSize = px;
+  ROW_H = px + 28;
+  const root = document.documentElement.style;
+  root.setProperty('--icon-size', px + 'px');
+  root.setProperty('--row-h', ROW_H + 'px');
+  return changed;
+}
 const CHUNK = 60;
 const FIRST_BATCH = 300; // first list request loads several screens at once so rows are filled right away
 
@@ -220,7 +237,7 @@ function applyConfigToUi() {
   S.view = cfg.view === 'grid' ? 'grid' : 'list';
   $$('#view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.view === S.view));
   $('#sort').value = S.sort;
-  document.documentElement.style.setProperty('--icon-size', (cfg.icon_size || 36) + 'px');
+  applyIconSize(cfg.icon_size || ICON_DEFAULT);
   applyRailState(!!cfg.rail_collapsed);
 }
 function applyRailState(collapsed) {
@@ -232,6 +249,16 @@ function applyRailState(collapsed) {
     rb.title = collapsed ? '展开左侧栏' : '收起左侧栏';
     rb.setAttribute('aria-pressed', String(!collapsed));
   }
+}
+// write one small change into the saved config without clobbering the other fields: read the
+// current file back first, merge, save (the backend serializes all config writes)
+async function persistSetting(patch) {
+  try {
+    const cur = await (await fetch('/api/settings')).json();
+    const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, cur, patch)) });
+    if (r && r.ok && S.cfg) Object.assign(S.cfg, patch);
+    return !!(r && r.ok);
+  } catch (e) { toast('保存失败', e.message, 'err'); return false; }
 }
 async function toggleRail() {
   const lay = $('#layout');
@@ -1085,6 +1112,8 @@ async function openSettings(tab = 'general') {
   const body = m.querySelector('#set-body');
   // edits live in a draft so switching tabs never drops unsaved changes
   const draft = JSON.parse(JSON.stringify(cfg));
+  draft.view = S.view || draft.view || 'list'; // the live view wins over the polled snapshot
+  draft.icon_size = iconSize;
   const harvest = () => {
     const g = (id) => body.querySelector(id);
     if (g('#st-view')) draft.view = g('#st-view').value;
@@ -1092,7 +1121,7 @@ async function openSettings(tab = 'general') {
     if (g('#st-audit')) draft.auto_audit = g('#st-audit').checked;
     if (g('#st-extra')) draft.extra_args = g('#st-extra').value;
     if (g('#st-theme')) draft.theme = g('#st-theme').value;
-    if (g('#st-iconsize')) draft.icon_size = Number(g('#st-iconsize').value) || 36;
+    if (g('#st-iconsize')) draft.icon_size = clampIconSize(g('#st-iconsize').value);
     if (g('#st-mamedir')) draft.mame_dir = g('#st-mamedir').value.trim();
     if (g('#st-mameexe')) draft.mame_exe = g('#st-mameexe').value.trim() || 'mame.exe';
   };
@@ -1102,7 +1131,7 @@ async function openSettings(tab = 'general') {
     m.querySelector('#set-save').style.display = curTab === 'about' ? 'none' : '';
     if (curTab === 'general') {
       body.innerHTML = `
-      <div class="form-row"><div class="fl">默认视图</div><select id="st-view"><option value="list">列表</option><option value="grid">封面网格</option></select></div>
+      <div class="form-row"><div class="fl">视图<small>列表显示 / 封面网格，与顶栏切换同步</small></div><select id="st-view"><option value="list">列表</option><option value="grid">封面网格</option></select></div>
       <div class="form-row"><div class="fl">隐藏 MAME 控制台窗口</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
       <div class="form-row"><div class="fl">启动后自动校验 ROM<small>扫描 rompath 下 zip 并校验 CRC</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
       <div class="form-row"><div class="fl">MAME 附加参数<small>每次启动都会附加，如 -skip_gameinfo -nothrottle</small></div><input id="st-extra" type="text" value="${esc(draft.extra_args || '')}"></div>`;
@@ -1119,7 +1148,7 @@ async function openSettings(tab = 'general') {
     } else if (curTab === 'appearance') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">主题</div><select id="st-theme"><option value="aurora">极光 Aurora（默认）</option><option value="ember">熔岩 Ember</option><option value="matrix">矩阵 Matrix</option></select></div>
-      <div class="form-row"><div class="fl">图标大小（列表）</div><input id="st-iconsize" type="number" min="24" max="64" value="${draft.icon_size || 36}"></div>
+      <div class="form-row"><div class="fl">列表图标大小<small>${ICON_MIN}–${ICON_MAX} px，列表行高随图标变化</small></div><input id="st-iconsize" type="number" min="${ICON_MIN}" max="${ICON_MAX}" step="1" value="${draft.icon_size || ICON_DEFAULT}"></div>
       <div class="muted" style="margin-top:8px">主题会立即应用到界面。</div>`;
       body.querySelector('#st-theme').value = draft.theme || 'aurora';
       body.querySelector('#st-theme').addEventListener('change', (e) => applyTheme(e.target.value));
@@ -1138,7 +1167,6 @@ async function openSettings(tab = 'general') {
         <div class="about-rows">
           <div class="about-row"><span>版本</span><span class="about-ver"><b class="mono">v${esc(ver)}</b><button type="button" class="upd-badge" id="about-upd" title="检查更新 / 立即更新">检测中…</button></span></div>
           <div class="about-row"><span>作者</span><b>PeerLessSoul</b></div>
-          <div class="about-row"><span>基于</span><b>MXUI 重新构建</b></div>
           <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs" target="_blank" rel="noopener">https://github.com/CNKM/mxui-rs</a></div>
         </div>
         <div class="about-tip">只是 MAME 的 GUI 外壳：需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。</div>
@@ -1168,6 +1196,7 @@ async function openSettings(tab = 'general') {
         toast('设置已保存', '', 'ok');
         closeModal();
         await pollState();
+        applyConfigToUi(); // view / icon size / rail state take effect at once
         applyTheme(next.theme || 'aurora');
         await loadFolders();
         reloadList();
@@ -1400,6 +1429,7 @@ $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
   $$('#view-seg button').forEach((x) => x.classList.toggle('active', x === b));
   $('#list-wrap').scrollTop = 0;
   doRenderVisible();
+  persistSetting({ view: S.view }); // keep the saved view (and the settings page) in sync
 }));
 $('#btn-rail').addEventListener('click', toggleRail);
 // fields where "larger / newer first" is the natural order; everything else sorts A→Z
