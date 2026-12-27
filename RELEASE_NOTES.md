@@ -1,6 +1,6 @@
 # MXUI·RS v1.0.9
 
-MxUI（moonlg，Qt 5.7.1 静态编译，v1.5.2）的 Rust + 浏览器前端复刻版。
+基于 MXUI 重新构建的 MAME 街机前端（作者 PeerLessSoul）。
 单文件可执行：Rust 后端（axum + SQLite）+ 系统默认浏览器应用窗口承载界面。
 
 ## v1.0.9 变更（相对 v1.0.8）
