@@ -146,6 +146,29 @@ function hideBootModal() {
   el.classList.add('gone');
   setTimeout(() => el.remove(), 340);
 }
+function bootPickMameDir() {
+  const tmp = document.createElement('input');
+  tmp.type = 'text'; tmp.style.display = 'none'; document.body.appendChild(tmp);
+  tmp.addEventListener('input', async () => {
+    const dir = tmp.value.trim();
+    tmp.remove();
+    if (!dir) return;
+    try {
+      const cfg = await (await fetch('/api/settings')).json();
+      cfg.mame_dir = dir;
+      const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+      if (r.ok) { toast('MAME 目录已设置', dir, 'ok'); bootDone = false; pollState(); }
+    } catch (e) { toast('设置失败', e.message, 'err'); }
+  });
+  openDirPicker(tmp);
+}
+function bindBootActions(actions) {
+  actions.querySelector('#boot-open-set').addEventListener('click', () => { hideBootModal(); openSettings('paths'); });
+  const retry = actions.querySelector('#boot-retry');
+  if (retry) retry.addEventListener('click', () => { bootDone = false; bootModal(); pollState(); });
+  const pick = actions.querySelector('#boot-pick');
+  if (pick) pick.addEventListener('click', bootPickMameDir);
+}
 function updateBootModal(st, prog) {
   if (bootDone) return;
   const el = bootModal();
@@ -164,24 +187,7 @@ function updateBootModal(st, prog) {
     bar.classList.remove('indet'); fill.style.width = '0%';
     $('#boot-note').textContent = '点「选择 MAME 目录…」指定包含 mame.exe / mame.ini / roms 的文件夹；保存后会自动扫描并建立机台库（约 2–3 分钟）。也可以稍后在「设置 → 路径」里修改。';
     actions.innerHTML = `<button class="btn ghost" id="boot-open-set">手动设置</button><button class="btn primary" id="boot-pick">选择 MAME 目录…</button><button class="btn ghost" id="boot-retry">重试</button>`;
-    actions.querySelector('#boot-open-set').addEventListener('click', () => { hideBootModal(); openSettings('paths'); });
-    actions.querySelector('#boot-retry').addEventListener('click', () => { bootDone = false; bootModal(); pollState(); });
-    actions.querySelector('#boot-pick').addEventListener('click', () => {
-      const tmp = document.createElement('input');
-      tmp.type = 'text'; tmp.style.display = 'none'; document.body.appendChild(tmp);
-      tmp.addEventListener('input', async () => {
-        const dir = tmp.value.trim();
-        tmp.remove();
-        if (!dir) return;
-        try {
-          const cfg = await (await fetch('/api/settings')).json();
-          cfg.mame_dir = dir;
-          const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
-          if (r.ok) { toast('MAME 目录已设置', dir, 'ok'); bootDone = false; pollState(); }
-        } catch (e) { toast('设置失败', e.message, 'err'); }
-      });
-      openDirPicker(tmp);
-    });
+    bindBootActions(actions);
     return;
   }
   $('#boot-title').textContent = '正在准备游戏库';
