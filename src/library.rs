@@ -100,7 +100,17 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
 }
 
 /// Import all DAT files into SQLite if they changed.
-fn import_dats_blocking(st: &AppState) {
+fn note_fail(failed: &mut Option<String>, name: &str, r: Result<(), String>) {
+    if let Err(e) = r {
+        if failed.is_none() {
+            *failed = Some(format!("{} 导入失败：{}", name, e));
+        }
+    }
+}
+
+/// Import every DAT kind: present files replace their rows, missing files clear the old rows,
+/// import errors are collected (and the signature is not saved so the next start retries).
+fn import_dats_blocking(st: &AppState) -> Result<(), String> {
     let cfg = st.cfg.read().unwrap().clone();
     let mame_dir = cfg.dir();
     let ddir = mame_dir.join("dats");
@@ -121,9 +131,11 @@ fn import_dats_blocking(st: &AppState) {
     }
     let sig = sig_parts.join("|");
     if st.db.get_meta("dats_sig").as_deref() == Some(sig.as_str()) {
-        return;
+        return Ok(());
     }
-    set_progress(st, "dats", 0, files.len() as u64);
+    // 8 steps: mameinfo(+messinfo), command, gameinit, story, sysinfo, history, scores, cn
+    let total_steps = 8u64;
+    set_progress(st, "dats", 0, total_steps);
     // Parse every DAT concurrently (they are independent files), then import the results
     // sequentially — SQLite is single-writer.
     let hist_path = ddir.join("history.xml");
@@ -180,32 +192,61 @@ fn import_dats_blocking(st: &AppState) {
             h_cn.join().unwrap_or_default(),
         )
     });
-    let total_steps = files.len() as u64;
     let mut i = 0u64;
-    if !info_map.is_empty() {
-        let _ = st.db.import_dat_map("mameinfo", &info_map);
-    }
+    let mut failed: Option<String> = None;
+    // mameinfo (+ messinfo): replace when present, clear the old rows when the files are gone
+    note_fail(
+        &mut failed,
+        "mameinfo",
+        if info_map.is_empty() { st.db.clear_dats("mameinfo") } else { st.db.import_dat_map("mameinfo", &info_map).map(|_| ()) },
+    );
     i += 1;
     set_progress(st, "dats", i, total_steps);
-    for (name, map) in &small_maps {
-        let _ = st.db.import_dat_map(name, map);
+    for name in ["command", "gameinit", "story", "sysinfo"] {
+        let map = small_maps.iter().find(|(n, _)| *n == name).map(|(_, m)| m);
+        let r = match map {
+            Some(m) if !m.is_empty() => st.db.import_dat_map(name, m).map(|_| ()),
+            _ => st.db.clear_dats(name),
+        };
+        note_fail(&mut failed, name, r);
         i += 1;
         set_progress(st, "dats", i, total_steps);
     }
-    if let Some(h) = hist {
-        let _ = st.db.import_dat_map("history", &h.machines);
-        let _ = st.db.import_sw_history(&h.software);
+    match &hist {
+        Some(h) => {
+            note_fail(&mut failed, "history", st.db.import_dat_map("history", &h.machines).map(|_| ()));
+            note_fail(&mut failed, "software history", st.db.import_sw_history(&h.software).map(|_| ()));
+        }
+        None => {
+            note_fail(&mut failed, "history", st.db.clear_dats("history"));
+            note_fail(&mut failed, "software history", st.db.import_sw_history(&HashMap::new()).map(|_| ()));
+        }
     }
     i += 1;
     set_progress(st, "dats", i, total_steps);
-    if let Some(map) = scores {
-        let _ = st.db.import_dat_map("scores", &map);
+    match &scores {
+        Some(map) => note_fail(&mut failed, "scores", st.db.import_dat_map("scores", map).map(|_| ())),
+        None => note_fail(&mut failed, "scores", st.db.clear_dats("scores")),
     }
     i += 1;
     set_progress(st, "dats", i, total_steps);
-    let _ = st.db.import_cn(&cn);
-    st.db.set_meta("dats_sig", &sig);
-    set_progress(st, "idle", 0, 0);
+    // Chinese names: a missing / empty list must not wipe the names already stored
+    if !cn.is_empty() {
+        note_fail(&mut failed, "中文名", st.db.import_cn(&cn));
+    }
+    i += 1;
+    set_progress(st, "dats", i, total_steps);
+    match failed {
+        None => {
+            st.db.set_meta("dats_sig", &sig);
+            set_progress(st, "idle", 0, 0);
+            Ok(())
+        }
+        Some(e) => {
+            set_progress(st, "idle", 0, 0);
+            Err(format!("DAT 资料导入失败：{}", e))
+        }
+    }
 }
 
 /// Cheap signature of the rom directories (zip count + total size + newest mtime).
@@ -238,7 +279,11 @@ pub fn audit_sig(mame_dir: &Path, ini: &MameIni) -> String {
 }
 
 /// Kick off a ROM audit in the background (progress goes through `set_progress`).
-pub fn spawn_audit(st: Arc<AppState>) {
+/// Returns false when another audit is already running.
+pub fn spawn_audit(st: Arc<AppState>) -> bool {
+    if st.auditing.swap(true, Ordering::SeqCst) {
+        return false;
+    }
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
         let cfg = st2.cfg.read().unwrap().clone();
@@ -257,7 +302,9 @@ pub fn spawn_audit(st: Arc<AppState>) {
             }
             Err(e) => crate::state::set_error(&st2, format!("校验 ROM 失败：{}", e)),
         }
+        st2.auditing.store(false, Ordering::SeqCst);
     });
+    true
 }
 
 /// Ensure DB is populated; runs in background. Failures go through the progress channel
@@ -315,7 +362,12 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                     return Err(e);
                 }
             }
-            import_dats_blocking(&st2);
+            if let Err(e) = import_dats_blocking(&st2) {
+                if need_import {
+                    st2.db.bulk_mode(false);
+                }
+                return Err(e);
+            }
             if will_audit {
                 set_progress(&st2, "audit", 0, 0);
                 let r = audit::run_audit(&st2.db, &rom_dirs, &sample_dirs, idx_handle, &|stage, cur, total| {

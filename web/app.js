@@ -318,11 +318,22 @@ $('#rail-tree').addEventListener('click', (e) => {
   }
 });
 
+function syncQuickButtons() {
+  const a = $('#btn-available'), f = $('#btn-fav');
+  if (a) a.classList.toggle('active', S.folder === 'available');
+  if (f) f.classList.toggle('active', S.folder === 'favorite');
+}
 function setFolder(id) {
   S.folder = id;
+  syncQuickButtons();
   renderRail();
   reloadList();
   loadHero();
+  // remember the choice so the next start restores it
+  if (S.cfg && S.cfg.last_folder !== id) {
+    S.cfg.last_folder = id;
+    api('/api/last-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder: id }) }).catch(() => {});
+  }
 }
 function findFolder(id) {
   for (const f of S.folders) {
@@ -519,7 +530,7 @@ function rowHtml(i, r) {
     <div class="row-badges">
       ${fav}
       ${r.pc > 0 ? `<span class="badge" title="已游玩 ${r.pc} 次">已玩 ${r.pc}</span>` : ''}
-      ${r.rv && r.rt !== 0 ? `<span class="badge ${r.rt > 0 ? 'ok' : 'bad'}" title="好玩度 ${r.rt}（-10 ~ 10）">好玩度 ${r.rt}</span>` : ''}
+      ${r.rv && r.rt !== 0 ? `<span class="badge rate ${r.rt > 0 ? 'ok' : 'bad'}" title="好玩度 ${r.rt}（-10 ~ 10）">好玩度 ${r.rt}</span>` : ''}
       ${driverDot(r.ds)}
       ${romBadge(r)}
       ${r.c0 > 0 ? `<span class="badge ${r.cg >= r.c0 ? 'ok' : 'warn'}" title="CHD">CHD ${r.cg}/${r.c0}</span>` : ''}
@@ -1175,7 +1186,9 @@ function contextParams() {
   p.set('me', S.filters.me); p.set('st', S.filters.st); p.set('chd', S.filters.chd);
   return p;
 }
+let heroSeq = 0; // only the newest loadHero() call may touch the hero card
 async function loadHero() {
+  const seq = ++heroSeq;
   $('#hero').classList.remove('hidden');
   try {
     // No search: prefer a playable machine with full ROMs so the hero has art.
@@ -1184,17 +1197,23 @@ async function loadHero() {
     let r;
     if (S.q.trim()) {
       r = await api('/api/random?' + contextParams().toString());
-      if (!r.name) { $('#hero').classList.add('hidden'); return; }
+      if (seq !== heroSeq) return;
+      if (!r.name) { $('#hero').classList.add('hidden'); S.heroName = null; return; }
     } else {
       const rf = (S.folder === 'all' || S.folder === 'available') ? 'available' : S.folder;
       r = await api('/api/random?folder=' + encodeURIComponent(rf));
-      if (!r.name && rf !== S.folder) r = await api('/api/random?folder=' + encodeURIComponent(S.folder));
+      if (seq !== heroSeq) return;
+      if (!r.name && rf !== S.folder) {
+        r = await api('/api/random?folder=' + encodeURIComponent(S.folder));
+        if (seq !== heroSeq) return;
+      }
     }
     const name = r.name;
-    if (!name) { $('#hero-title').textContent = '暂无游戏'; return; }
+    if (!name) { $('#hero-title').textContent = '暂无游戏'; S.heroName = null; return; }
     S.heroName = name;
     showHeroRating(r.score ?? 5);
     const d = await api('/api/game/' + encodeURIComponent(name));
+    if (seq !== heroSeq) return;
     S.hero = d;
     const loc = d.localized || '';
     $('#hero-title').textContent = loc || d.description || d.name;
@@ -1251,15 +1270,24 @@ async function rateDetail(delta) {
       if (S.heroName === name) showHeroRating(r.score);
       toast(`好玩度 ${r.score}`, r.score > 0 ? '越高，随机精选越容易抽到它' : r.score < 0 ? '越低，随机到的概率越低' : '默认（0）', 'ok');
       const row = document.querySelector(`#list-items [data-name="${CSS.escape(name)}"]`);
-      if (row) {
-        const b = row.querySelector('.badge.ok, .badge.bad');
-        if (r.score !== 0) {
-          const html = `好玩度 ${r.score}`;
-          if (b) { b.textContent = html; b.className = 'badge ' + (r.score > 0 ? 'ok' : 'bad'); }
-        } else if (b && /^好玩度/.test(b.textContent)) { b.remove(); }
-      }
+      if (row) updateRowRating(row, r.score);
     }
   } catch (e) { toast('调整失败', e.message, 'err'); }
+}
+// keep the row's 好玩度 badge in sync without touching the ROM / driver badges
+function updateRowRating(row, score) {
+  const badges = row.querySelector('.row-badges');
+  if (!badges) return;
+  const cur = badges.querySelector('.badge.rate');
+  if (score === 0) { if (cur) cur.remove(); return; }
+  const cls = 'badge rate ' + (score > 0 ? 'ok' : 'bad');
+  const text = `好玩度 ${score}`;
+  const title = `好玩度 ${score}（-10 ~ 10）`;
+  if (cur) { cur.className = cls; cur.title = title; cur.textContent = text; return; }
+  const el = document.createElement('span');
+  el.className = cls; el.title = title; el.textContent = text;
+  const dot = badges.querySelector('.dot'); // order: 已玩, 好玩度, 驱动点, ROM, …
+  if (dot) badges.insertBefore(el, dot); else badges.appendChild(el);
 }
 function showHeroRating(score) {
   const el = $('#rate-score');
@@ -1330,16 +1358,8 @@ function gridCols() {
   return Math.max(1, Math.floor((w + 12) / (218 + 12)));
 }
 
-$('#btn-available').addEventListener('click', () => {
-  const on = $('#btn-available').classList.contains('active');
-  if (on) { $('#btn-available').classList.remove('active'); S.folder = 'all'; setFolder('all'); }
-  else { $('#btn-available').classList.add('active'); $('#btn-fav').classList.remove('active'); setFolder('available'); }
-});
-$('#btn-fav').addEventListener('click', () => {
-  const on = $('#btn-fav').classList.contains('active');
-  if (on) { $('#btn-fav').classList.remove('active'); setFolder('all'); }
-  else { $('#btn-fav').classList.add('active'); $('#btn-available').classList.remove('active'); setFolder('favorite'); }
-});
+$('#btn-available').addEventListener('click', () => setFolder(S.folder === 'available' ? 'all' : 'available'));
+$('#btn-fav').addEventListener('click', () => setFolder(S.folder === 'favorite' ? 'all' : 'favorite'));
 $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
   S.view = b.dataset.view;
   $$('#view-seg button').forEach((x) => x.classList.toggle('active', x === b));
@@ -1439,6 +1459,15 @@ $('#btn-audit').addEventListener('click', async () => {
     toast('未找到 MAME', '请先在「设置 → 路径」里指定 MAME 目录', 'err');
     return;
   }
+  if (S.info.busy) {
+    toast('正在准备游戏库', '请等建库完成后再校验 ROM', 'err');
+    return;
+  }
+  const ps = (S.info.progress || {}).stage;
+  if (ps === 'audit' || ps === 'roms-index') {
+    toast('正在校验 ROM', '请稍候', 'err');
+    return;
+  }
   const b = $('#btn-audit'); b.classList.add('spin');
   openAuditModal();
   try { await api('/api/audit', { method: 'POST' }); pollState(); } catch (e) {
@@ -1493,6 +1522,7 @@ function initWindowChrome() {
   await Promise.all([pollState(), loadFolders()]);
   // restore folder from config
   if (S.cfg && S.cfg.last_folder && findFolder(S.cfg.last_folder)) { S.folder = S.cfg.last_folder; }
+  syncQuickButtons();
   renderRail();
   applyTheme(S.cfg.theme || 'aurora');
   reloadList();

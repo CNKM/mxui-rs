@@ -23,6 +23,8 @@ pub struct AppState {
     pub progress: Mutex<Progress>,
     pub busy: AtomicBool,
     pub pending_rebuild: AtomicBool,
+    /// true while a manual ROM audit (spawn_audit) is running
+    pub auditing: AtomicBool,
     pub started: i64,
     pub folders_cache: Mutex<Option<(String, serde_json::Value)>>,
     pub update: Mutex<crate::update::UpdateState>,

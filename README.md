@@ -141,6 +141,7 @@ SQLite 表：`machines`（机台一行一记录：名称/中英文名/年份/厂
 | GET | `/api/fs?path=` | 目录浏览（目录选择器用） |
 | GET/POST | `/api/settings` | 读取 / 保存配置 |
 | POST | `/api/favorite` `{name, add}` | 收藏 / 取消 |
+| POST | `/api/last-folder` `{folder}` | 记住当前浏览的文件夹（下次启动恢复） |
 | GET | `/api/random?folder=&q=&mt=&rt=&ds=&ct=&me=&st=&chd=` | 随机机台（跟随当前文件夹 / 搜索 / 筛选，按好玩度加权，返回 `{name, score}`） |
 | POST | `/api/random/rate` `{name, delta}` | 好玩度 ±1（clamp 到 -10..10） |
 | GET | `/api/ips/{name}` / POST `/api/ips/apply` | IPS 补丁列表 / 应用 |

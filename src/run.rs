@@ -74,9 +74,10 @@ pub fn build_args(
     if let Some(st) = opts.state.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         a.push("-state".into());
         a.push(st.to_string());
-        if opts.autosave.unwrap_or(false) {
-            a.push("-autosave".into());
-        }
+    }
+    // -autosave works on its own in MAME (save on exit, load on next start)
+    if opts.autosave.unwrap_or(false) {
+        a.push("-autosave".into());
     }
     if opts.record.unwrap_or(false) {
         a.push("-record".into());
@@ -514,4 +515,33 @@ pub fn apply_ips(
     }
     zw.finish().map_err(|e| e.to_string())?;
     Ok(json!({ "ok": true, "applied": applied, "written": written, "zip": out_path.to_string_lossy() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autosave_works_without_state() {
+        let opts = RunOpts { autosave: Some(true), ..Default::default() };
+        let a = build_args("pacman", &opts, "", "", None, None);
+        assert!(a.contains(&"-autosave".to_string()));
+        assert!(!a.contains(&"-state".to_string()));
+    }
+
+    #[test]
+    fn state_and_autosave_together() {
+        let opts = RunOpts { state: Some("s1".into()), autosave: Some(true), ..Default::default() };
+        let a = build_args("pacman", &opts, "", "", None, None);
+        let i = a.iter().position(|x| x == "-state").expect("-state present");
+        assert_eq!(a[i + 1], "s1");
+        assert!(a.contains(&"-autosave".to_string()));
+    }
+
+    #[test]
+    fn no_autosave_unless_checked() {
+        let opts = RunOpts::default();
+        let a = build_args("pacman", &opts, "", "", None, None);
+        assert!(!a.contains(&"-autosave".to_string()));
+    }
 }

@@ -134,10 +134,23 @@ struct GamesParams {
     total: Option<i64>,
 }
 
+/// Resolve a folder id for queries: `custom:<name>` becomes folder "all" plus the explicit
+/// name list from `folders/<name>.ini`; every other id is passed through unchanged.
+fn resolve_folder(st: &Arc<AppState>, folder: &str) -> (String, Option<Vec<String>>) {
+    if let Some(cf) = folder.strip_prefix("custom:") {
+        let mame_dir = st.cfg.read().unwrap().dir();
+        let path = mame_dir.join("folders").join(format!("{}.ini", cf));
+        ("all".to_string(), Some(read_folder_file(&path)))
+    } else {
+        (folder.to_string(), None)
+    }
+}
+
 async fn api_games(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Response {
-    let folder = p.folder.unwrap_or_else(|| "all".into());
-    let mut q = GamesQuery {
-        folder: folder.clone(),
+    let raw_folder = p.folder.unwrap_or_else(|| "all".into());
+    let (folder, names) = resolve_folder(&st, &raw_folder);
+    let q = GamesQuery {
+        folder,
         q: p.q.unwrap_or_default(),
         mt: p.mt,
         rt: p.rt,
@@ -151,14 +164,8 @@ async fn api_games(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>
         offset: p.offset.unwrap_or(0),
         limit: p.limit.unwrap_or(100),
         total: p.total,
-        names: None,
+        names,
     };
-    if let Some(cf) = folder.strip_prefix("custom:") {
-        let mame_dir = st.cfg.read().unwrap().dir();
-        let path = mame_dir.join("folders").join(format!("{}.ini", cf));
-        q.names = Some(read_folder_file(&path));
-        q.folder = "all".into();
-    }
     match st.db.query_games(&q) {
         Ok((total, rows)) => Json(json!({ "total": total, "rows": rows })).into_response(),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -627,9 +634,17 @@ async fn api_audit(State(st): State<Arc<AppState>>) -> Response {
             format!("未找到 MAME 可执行文件：{}。请先在「设置 → 路径」里指定 MAME 目录。", exe.to_string_lossy()),
         );
     }
+    if st.busy.load(Ordering::Relaxed) {
+        return err_json(StatusCode::CONFLICT, "正在准备游戏库，请等建库完成后再校验 ROM。");
+    }
+    if st.auditing.load(Ordering::Relaxed) {
+        return err_json(StatusCode::CONFLICT, "正在校验 ROM，请稍候。");
+    }
     // clear a previous failure right away so the audit dialog does not flash the old error
     crate::set_progress(&st, "roms-index", 0, 0);
-    crate::spawn_audit(st.clone());
+    if !crate::spawn_audit(st.clone()) {
+        return err_json(StatusCode::CONFLICT, "正在校验 ROM，请稍候。");
+    }
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -716,12 +731,13 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
             );
         }
     }
+    // persist first: a failed write must leave the running config untouched
+    if let Err(e) = config::save(&newcfg) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
     {
         let mut c = st.cfg.write().unwrap();
         *c = newcfg.clone();
-    }
-    if let Err(e) = config::save(&newcfg) {
-        return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
     if path_changed {
         st.reset_mame_context();
@@ -736,6 +752,28 @@ struct FavBody {
     add: bool,
 }
 
+#[derive(Deserialize)]
+struct LastFolderBody {
+    folder: String,
+}
+
+/// Remember the folder the user is browsing so the next start restores it.
+async fn api_last_folder(State(st): State<Arc<AppState>>, Json(b): Json<LastFolderBody>) -> Response {
+    let folder = b.folder.trim().to_string();
+    let cfg = {
+        let mut c = st.cfg.write().unwrap();
+        if c.last_folder == folder {
+            return Json(json!({ "ok": true })).into_response();
+        }
+        c.last_folder = folder;
+        c.clone()
+    };
+    if let Err(e) = config::save(&cfg) {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
 async fn api_favorite(State(st): State<Arc<AppState>>, Json(b): Json<FavBody>) -> Response {
     match st.db.set_favorite(&b.name, b.add) {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
@@ -744,7 +782,8 @@ async fn api_favorite(State(st): State<Arc<AppState>>, Json(b): Json<FavBody>) -
 }
 
 async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Json<Value> {
-    let folder = p.folder.clone().unwrap_or_else(|| "all".into());
+    let raw_folder = p.folder.clone().unwrap_or_else(|| "all".into());
+    let (folder, names) = resolve_folder(&st, &raw_folder);
     let text = p.q.clone().unwrap_or_default();
     let has_filters = p.mt.is_some()
         || p.rt.is_some()
@@ -753,29 +792,30 @@ async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams
         || p.me.is_some()
         || p.st.is_some()
         || p.chd.is_some();
-    // with a search text or filters the pick follows the list (same WHERE as /api/games);
-    // plain hero mode (folder only) keeps the curated playable-machine pick
-    let name = if !text.trim().is_empty() || has_filters {
-        let q = GamesQuery {
-            folder: folder.clone(),
-            q: text,
-            mt: p.mt,
-            rt: p.rt,
-            ds: p.ds,
-            ct: p.ct,
-            me: p.me,
-            st: p.st,
-            chd: p.chd,
-            sort: String::new(),
-            asc: true,
-            offset: 0,
-            limit: 1,
-            total: None,
-            names: None,
-        };
-        st.db.random_machine_in(&q)
-    } else {
+    let q = GamesQuery {
+        folder: folder.clone(),
+        q: text.clone(),
+        mt: p.mt,
+        rt: p.rt,
+        ds: p.ds,
+        ct: p.ct,
+        me: p.me,
+        st: p.st,
+        chd: p.chd,
+        sort: String::new(),
+        asc: true,
+        offset: 0,
+        limit: 1,
+        total: None,
+        names,
+    };
+    // Search / filters / every folder except the plain library ones follow the list (same WHERE
+    // as /api/games); the plain hero mode keeps the curated playable-machine pick.
+    let plain = q.names.is_none() && matches!(folder.as_str(), "all" | "available" | "favorite");
+    let name = if plain && text.trim().is_empty() && !has_filters {
         st.db.random_machine(&folder)
+    } else {
+        st.db.random_machine_in(&q)
     };
     let score = name.as_deref().map(|n| st.db.rating(n)).unwrap_or(0);
     Json(json!({ "name": name, "score": score }))
@@ -999,6 +1039,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/fs", get(api_fs))
         .route("/api/settings", get(api_settings_get).post(api_settings_set))
         .route("/api/favorite", post(api_favorite))
+        .route("/api/last-folder", post(api_last_folder))
         .route("/api/update", get(api_update))
         .route("/api/update/check", post(api_update_check))
         .route("/api/update/apply", post(api_update_apply))

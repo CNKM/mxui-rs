@@ -139,6 +139,7 @@ fn main() {
         progress: Mutex::new(Progress::default()),
         busy: AtomicBool::new(false),
         pending_rebuild: AtomicBool::new(false),
+        auditing: AtomicBool::new(false),
         started: db::now_secs(),
         folders_cache: Mutex::new(None),
         update: Mutex::new(Default::default()),
