@@ -136,22 +136,15 @@ async function pollState() {
     if (st.version) document.querySelectorAll('.app-ver').forEach((el) => { el.textContent = 'v' + st.version; });
     if (first) applyConfigToUi();
 
-    // progress / status
+    // progress / status (the progress bar lives in the 校验 ROM popup, not in the footer)
     const prog = st.progress || {};
     if (prog.stage && prog.stage !== 'idle') {
       setStatus(STAGE_LABEL[prog.stage] || prog.stage, 'busy');
-      const pct = prog.total > 0 ? Math.min(100, Math.round((prog.cur / prog.total) * 100)) : 0;
-      $('#progress-fill').style.width = (prog.total > 0 ? pct : (prog.cur > 0 ? 100 : 0)) + '%';
-      $('#progress-fill').style.opacity = prog.total > 0 ? 1 : .6;
-      $('#progress-text').textContent = prog.total > 0
-        ? `${fmtNum(prog.cur)} / ${fmtNum(prog.total)} · ${pct}%`
-        : (prog.cur > 0 ? `${fmtNum(prog.cur)} 台` : '');
-    } else {
-      $('#progress-fill').style.width = '0%';
-      $('#progress-text').textContent = '';
-      if (!st.running) setStatus(st.machine_count > 0 ? '就绪' : (st.mame_exe_exists ? '准备中…' : '未找到 MAME，请打开设置'), st.mame_exe_exists ? 'ok' : 'err');
+    } else if (!st.running) {
+      setStatus(st.machine_count > 0 ? '就绪' : (st.mame_exe_exists ? '准备中…' : '未找到 MAME，请打开设置'), st.mame_exe_exists ? 'ok' : 'err');
     }
     updateBootModal(st, prog);
+    updateAuditModal(st, prog);
 
     // running
     const r = st.running;
@@ -188,10 +181,10 @@ async function pollState() {
       S.busy = st.busy;
       if (!st.busy && !first) { await loadFolders(); reloadList(); loadHero(); }
     }
-    // ROM 校验结束：弹出结果汇总并刷新计数
+    // ROM 校验结束：结果在弹窗里显示（弹窗没开时用 toast），并刷新计数
     if (st.audit_at && S.auditAt !== undefined && st.audit_at !== S.auditAt) {
       const sm = st.audit_summary;
-      if (sm) {
+      if (sm && !auditUi.open) {
         toast('ROM 校验完成', `可运行 ${fmtNum(sm.available)} 台 / ${fmtNum(sm.machines)} 台 · ROM 完整 ${fmtNum(sm.roms_good)}/${fmtNum(sm.roms_total)} · 缺 ROM ${fmtNum(sm.missing)} 台 · 坏 ROM ${fmtNum(sm.bad)} 台`, 'ok');
       }
       await loadFolders(); reloadList(); loadHero();
@@ -214,6 +207,30 @@ function applyConfigToUi() {
   $$('#view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.view === S.view));
   $('#sort').value = S.sort;
   document.documentElement.style.setProperty('--icon-size', (cfg.icon_size || 36) + 'px');
+  applyRailState(!!cfg.rail_collapsed);
+}
+function applyRailState(collapsed) {
+  const lay = $('#layout');
+  if (lay) lay.classList.toggle('rail-collapsed', collapsed);
+  const rb = $('#btn-rail');
+  if (rb) {
+    rb.classList.toggle('active', !collapsed);
+    rb.title = collapsed ? '展开左侧栏' : '收起左侧栏';
+    rb.setAttribute('aria-pressed', String(!collapsed));
+  }
+}
+async function toggleRail() {
+  const lay = $('#layout');
+  if (!lay) return;
+  const collapsed = !lay.classList.contains('rail-collapsed');
+  applyRailState(collapsed);
+  if (S.cfg) S.cfg.rail_collapsed = collapsed;
+  requestAnimationFrame(() => doRenderVisible());
+  try {
+    const cfg = await (await fetch('/api/settings')).json();
+    cfg.rail_collapsed = collapsed;
+    await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
+  } catch (e) { toast('保存失败', e.message, 'err'); }
 }
 
 /* ---------------- folders / rail ---------------- */
@@ -1333,12 +1350,82 @@ $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
   $('#list-wrap').scrollTop = 0;
   doRenderVisible();
 }));
+$('#btn-rail').addEventListener('click', toggleRail);
 // fields where "larger / newer first" is the natural order; everything else sorts A→Z
 const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 'refresh']);
 $('#sort').addEventListener('change', (e) => { S.sort = e.target.value; S.asc = !SORT_DESC.has(S.sort); reloadList(); });
+/* ---------------- 校验 ROM 弹窗 ---------------- */
+const auditUi = { open: false, seen: false, done: false, t0: 0 };
+function openAuditModal() {
+  if ($('#modal-root').lastElementChild) closeModal();
+  const html = `
+    <div class="modal-head"><h3>校验 ROM</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+    <div class="modal-body">
+      <div class="boot-stage"><span id="audit-stage">正在启动校验…</span><span class="bs-pct" id="audit-pct"></span></div>
+      <div class="boot-bar indet" id="audit-bar"><i id="audit-fill"></i></div>
+      <div class="audit-result hidden" id="audit-result"></div>
+    </div>
+    <div class="modal-foot"><button class="btn primary" onclick="closeModal()">关闭</button></div>`;
+  auditUi.open = true; auditUi.seen = false; auditUi.done = false; auditUi.t0 = Date.now();
+  openModal(html, { cls: 'audit-modal', onClose: () => { auditUi.open = false; } });
+}
+function showAuditResult(sm, note) {
+  const res = $('#audit-result');
+  if (!res) return;
+  if (!sm) {
+    res.innerHTML = `<div class="ar-title">校验结果</div><div class="ar-note">${esc(note || '校验完成')}</div>`;
+    res.classList.remove('hidden');
+    return;
+  }
+  res.innerHTML = `
+    <div class="ar-title">校验结果</div>
+    <div class="ar-grid">
+      <div class="ar-item"><span>可运行</span><b>${fmtNum(sm.available)}</b><small>/ ${fmtNum(sm.machines)} 台</small></div>
+      <div class="ar-item"><span>ROM 完整</span><b>${fmtNum(sm.roms_good)}</b><small>/ ${fmtNum(sm.roms_total)}</small></div>
+      <div class="ar-item"><span>缺 ROM</span><b>${fmtNum(sm.missing)}</b><small>台</small></div>
+      <div class="ar-item"><span>坏 ROM</span><b>${fmtNum(sm.bad)}</b><small>台</small></div>
+      <div class="ar-item"><span>CHD 完整</span><b>${fmtNum(sm.chds_good)}</b><small>/ ${fmtNum(sm.chds_total)}</small></div>
+    </div>`;
+  res.classList.remove('hidden');
+}
+function updateAuditModal(st, prog) {
+  if (!auditUi.open) return;
+  const stageEl = $('#audit-stage');
+  if (!stageEl) return;
+  const bar = $('#audit-bar'), fill = $('#audit-fill'), pctEl = $('#audit-pct'), res = $('#audit-result');
+  const active = prog && prog.stage && prog.stage !== 'idle';
+  if (active) {
+    auditUi.seen = true;
+    res.classList.add('hidden');
+    stageEl.textContent = STAGE_LABEL[prog.stage] || prog.stage;
+    if (prog.total > 0) {
+      const pct = Math.min(100, Math.round((prog.cur / prog.total) * 100));
+      bar.classList.remove('indet');
+      fill.style.width = pct + '%';
+      pctEl.textContent = `${fmtNum(prog.cur)} / ${fmtNum(prog.total)} · ${pct}%`;
+    } else {
+      bar.classList.add('indet');
+      pctEl.textContent = prog.cur > 0 ? `${fmtNum(prog.cur)} 台` : '';
+    }
+    return;
+  }
+  if (!auditUi.seen && Date.now() - auditUi.t0 < 1500) return; // 等后台把进度挂上来
+  if (auditUi.done) return;
+  auditUi.done = true;
+  bar.classList.remove('indet');
+  fill.style.width = '100%';
+  stageEl.textContent = '校验完成';
+  pctEl.textContent = '';
+  showAuditResult(st.audit_summary);
+}
 $('#btn-audit').addEventListener('click', async () => {
   const b = $('#btn-audit'); b.classList.add('spin');
-  try { await api('/api/audit', { method: 'POST' }); toast('已开始重新校验 ROM', '后台扫描 rompath 并校验 CRC…', 'ok'); pollState(); } catch (e) { toast('校验失败', e.message, 'err'); }
+  openAuditModal();
+  try { await api('/api/audit', { method: 'POST' }); pollState(); } catch (e) {
+    const res = $('#audit-result');
+    if (res) { res.innerHTML = `<div class="ar-title">校验失败</div><div class="ar-note">${esc(e.message)}</div>`; res.classList.remove('hidden'); }
+    toast('校验失败', e.message, 'err');
+  }
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
 

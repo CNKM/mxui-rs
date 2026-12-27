@@ -17,6 +17,7 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文
 | ![设置](docs/screenshots/04-settings.png) | ![MAME 选项](docs/screenshots/05-mame-ini.png) | ![筛选](docs/screenshots/06-filters.png) |
 
 - 暗色极光玻璃拟态主题（Aurora / Ember / Matrix 三套可切）、Hero 随机精选卡片、虚拟滚动列表与封面网格、详情抽屉、图集灯箱。
+- 布局：左侧栏（游戏库 / 筛选树）可收起 / 展开（顶栏按钮），状态记入 `config.json`（`rail_collapsed`），下次启动保持；右侧上方是随机精选卡片（横跨整行），下方左边是游戏列表、右边是完整游戏详情。
 - Hero 卡片的「好玩度」用大拇指调节（👎 N 👍，-10 ~ 10，默认 0，可为负）：分数越高随机精选越容易抽到它，越低越难（权重 `2^(分数/2)`）；每次启动游戏累计游玩次数。
 - 列表工具栏一排：排序下拉框（名称 / 年份 / 厂商 / 好玩度 / 游玩次数 …，方向按字段自动）→ 🎲 随机（按当前搜索 / 筛选结果随机选一台并打开详情）→ 结果数 → 筛选 → 统计胶囊（累计游玩、平均好玩度 · 已评台数）。
 - 随机精选卡片：搜索时不再隐藏，改为从当前搜索结果里随机抽一台（「换一个」同样在结果里换）。
@@ -29,7 +30,7 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ 浏览器界面**，单文
 - **文件夹树**：全部 / 收藏 / 可运行 / 缺 ROM / 机台类型 / 模拟状态 / 特性 / 原版克隆 / 厂商 / 驱动来源 / 年份 / 玩家数 / 显示类型 / 分辨率 / 刷新率 / 声道 / 控制器 / CPU / 自定义 `folders/*.ini`。
 - **筛选**：机台类型、模拟状态（Good/Imperfect/Preliminary）、Runnable、原版/克隆、机械、采样、CHD。
 - **图片/视频**：`icons/icons.zip`（`<romset>.ico`）、`snap/snap.zip`、`titles/titles.zip`、`snap/<romset>/0000.png` 及 `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` 目录；zip 内存索引 + 按需读取。
-- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录，按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。完成后弹出结果汇总（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台）并自动刷新列表与文件夹计数。
+- **ROM 校验**：扫描 `rompath` 下所有 `*.zip` 中央目录，按 merge / cloneof / romof 规则校验 CRC，统计 `ROMs(好/坏/总)`、CHD、采样，得到「可运行」状态（多线程并发）。点「重新校验 ROM」弹出校验窗口：进度条在窗口里，完成后同一窗口显示校验结果（可运行 N 台 / 共 M 台 · ROM 完整 x/y · 缺 ROM a 台 · 坏 ROM b 台 · CHD 完整），并自动刷新列表与文件夹计数。
 - **启动 MAME**：`mame.exe <machine>`，自动拼接 `-rompath`（IPS 输出前置）、隐藏控制台窗口，启动后把游戏窗口带到最前；支持高级启动参数：`-state/-autosave/-record/-playback/-input_directory/-snapshot_directory/-nvram_directory/-mngwrite/-aviwrite/-wavwrite`、软件项、附加参数。
 - **IPS 补丁**：`ips/<machine>/*.ips` 与 `ips/<machine>.dat`，生成 `ipscache/roms/<machine>.zip`，下次启动自动生效。
 - **mame.ini 可视化编辑**：318 项按类型渲染（开关 / 数字 / 路径 / 文本 / 选择 / 多值）+ 中文说明，分「常用 / 显示 / 音频 / 输入 / 路径 / 系统 / 全部」页签，搜索匹配键名与说明；保存前备份 `mame.ini.mxui-rs.bak`；路径类选项带「浏览」目录选择器。
