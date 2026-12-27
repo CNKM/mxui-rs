@@ -2,7 +2,7 @@
 
 MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）**，单文件 `mxui-rs.exe`（Web 前端内嵌）。扫描 `mame.exe -listxml` 建库，浏览、搜索、筛选几万台机台，编辑 `mame.ini`，校验 ROM，一键启动游戏。
 
-界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），**无系统边框**：顶栏即标题栏（按住空白处拖动、双击最大化 / 还原），右上角是自绘的最小化 / 最大化(还原) / 关闭按钮；窗口四角为直角（不做圆角裁剪，页面铺满整窗），四边仍可拖动缩放；任务栏 / Alt-Tab 图标取 exe 内嵌图标。WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置、大小与最大化状态；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+界面由**内嵌 WebView2 的原生窗口**承载（wry + tao，Windows 用系统自带的 Microsoft Edge WebView2 Runtime；无地址栏、无标签栏），**无系统边框**：顶栏即标题栏（按住空白处拖动、双击最大化 / 还原），右上角是自绘的最小化 / 最大化(还原) / 关闭按钮；窗口四角为直角（不做圆角裁剪，页面铺满整窗），四周一圈 1px 主题渐变描边（左上青 → 右下紫，呼应极光背景），四边仍可拖动缩放；任务栏 / Alt-Tab 图标取 exe 内嵌图标。WebView2 用户数据目录固定在 `<exe>\data\WEB`，exe 同级不会多出 `.WebView2` 文件夹。窗口默认 1500×940 居中，关闭时记住位置、大小与最大化状态；关闭窗口即退出进程。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 
 ![首页：随机精选 + 机台列表](docs/screenshots/01-home.png)
 
@@ -50,7 +50,7 @@ mxui-rs.exe --rebuild
 mxui-rs.exe --no-open         # 只起本地服务，不打开窗口
 ```
 
-- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。无系统边框：去掉系统标题栏、边框、DWM 强调色描边与系统投影（WS_POPUP + 透明窗口），页面顶栏即标题栏（拖动 / 双击最大化），右上角自绘最小化 / 最大化(还原) / 关闭按钮经 WebView2 IPC 控制窗口，四边仍可拖动缩放；窗口四角为直角（不做透明圆角裁剪，页面铺满整窗），面板距窗口边 4–6px、面板圆角 16px；窗口默认 1500×940 逻辑像素居中，关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`、最大化状态写入 `win_max`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
+- **窗口外壳**：wry + tao 创建原生窗口并内嵌系统 WebView2 视图（Windows 自带的 Microsoft Edge WebView2 Runtime），无地址栏/标签栏，标题 `MXUI·RS`；WebView2 用户数据目录固定为 `<exe>\data\WEB`。无系统边框：去掉系统标题栏、边框、DWM 强调色描边与系统投影（WS_POPUP + 透明窗口），页面顶栏即标题栏（拖动 / 双击最大化），右上角自绘最小化 / 最大化(还原) / 关闭按钮经 WebView2 IPC 控制窗口，四边仍可拖动缩放；窗口四角为直角（不做透明圆角裁剪，页面铺满整窗），四周一圈 1px 主题渐变描边（`body.has-ipc::after`，左上青 → 右下紫）+ 1px 暗色内描边与柔和内阴影；面板距窗口边 4–6px、面板圆角 12px（列表 / 卡片 9px，小控件 7px）；窗口默认 1500×940 逻辑像素居中，关闭时把位置与大小（逻辑像素）写入 `config.json` 的 `win_x/win_y/win_w/win_h`、最大化状态写入 `win_max`，下次启动直接恢复。重复启动 exe 时把已有窗口带到最前，不再开第二个窗口。调试时可用环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 通过 DevTools 协议检查页面。系统缺少 WebView2 Runtime 时退回默认浏览器打开同一地址。
 - **数据目录**：`<exe 所在目录>\data\`（`config.json`、`mxui.db`、`WEB\`（WebView2 用户数据目录）），便携式布局。`mxui.db` 首次启动时自建（扫描 `mame.exe -listxml` 导入 5 万多台机台，8 核机器约 20–40 秒，界面显示进度）；删掉 `data\` 即完全重置。环境变量 `MXUI_RS_DIR` 可覆盖目录。
 - **图标**：`assets/icon.ico`（多尺寸）写进 exe 资源，`web/icon.png` 为前端 favicon/品牌标。
 - **搜索**：名称 / 英文名 / 中文名 / 厂商，外加**中文拼音首字母**（如 `三国战纪` → `sgzj`）。
