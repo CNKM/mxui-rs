@@ -35,7 +35,8 @@ MAME 街机前端：**Rust 后端（axum + SQLite）+ WebView2 原生窗口（wr
 - **启动 MAME**：`mame.exe <machine>`，自动拼接 `-rompath`（IPS 输出前置）、隐藏控制台窗口，启动后把游戏窗口带到最前；支持高级启动参数：`-state/-autosave/-record/-playback/-input_directory/-snapshot_directory/-nvram_directory/-mngwrite/-aviwrite/-wavwrite`、软件项、附加参数。
 - **IPS 补丁**：`ips/<machine>/*.ips` 与 `ips/<machine>.dat`，生成 `ipscache/roms/<machine>.zip`，下次启动自动生效。
 - **mame.ini 可视化编辑**：318 项按类型渲染（开关 / 数字 / 路径 / 文本 / 选择 / 多值）+ 中文说明，分「常用 / 显示 / 音频 / 输入 / 路径 / 系统 / 全部」页签，搜索匹配键名与说明；保存前备份 `mame.ini.mxui-rs.bak`；路径类选项带「浏览」目录选择器。
-- **收藏**：存 SQLite，列表可筛「收藏」。
+- **收藏**：存 SQLite，列表可筛「收藏」；每条游戏行与网格卡上都有一颗五角星，点亮即收藏，再点取消（不改变当前选中项，也不触发启动）。
+- **自动更新**：启动后后台线程访问 GitHub 最新 Release（WinHTTP，系统 TLS/代理），有新版时弹出提示（立即更新 / 稍后 / 打开发布页）；「设置 → 关于」版本号后面有徽章——「最新版本」或「有新版 vX.Y.Z · 点击更新」，点徽章直接开始更新。下载用 Range 分片多线程（3–8 个连接，单线程兜底），校验大小与 PE 头后把旧 exe 改名、新 exe 就位并自动重启（新进程等旧进程释放端口再监听）。
 - **只监听本机**：HTTP 服务只绑 `127.0.0.1`，并拒绝非本机 Host / 外站 Origin 的请求。
 
 ## 运行
@@ -75,6 +76,7 @@ src/
   state.rs     AppState、进度（Progress）
   library.rs   -listxml 导入、DAT 导入、ROM 校验调度、后台建库任务
   shell.rs     WebView2 原生窗口（tao + wry，用户数据目录 data\WEB）、游戏窗口置前、单实例唤出窗口
+  update.rs    GitHub 最新版本检查（WinHTTP）、Range 分片多线程下载、替换 exe 并自动重启
   config.rs    配置（<exe>\data\config.json）与 MAME 目录探测
   pinyin.rs    汉字 → 拼音首字母表（供中文拼音搜索）
   mameini.rs   mame.ini 解析/保存（保留注释与分区）
@@ -139,6 +141,10 @@ docs/
 | GET | `/api/random?folder=&q=&mt=&rt=&ds=&ct=&me=&st=&chd=` | 随机机台（跟随当前文件夹 / 搜索 / 筛选，按好玩度加权，返回 `{name, score}`） |
 | POST | `/api/random/rate` `{name, delta}` | 好玩度 ±1（clamp 到 -10..10） |
 | GET | `/api/ips/{name}` / POST `/api/ips/apply` | IPS 补丁列表 / 应用 |
+| GET | `/api/update` | 更新状态（当前/最新版本、说明、资源地址、下载进度） |
+| POST | `/api/update/check` | 立即重新检查更新 |
+| POST | `/api/update/apply` | 开始下载并替换重启 |
+| GET | `/api/open-url?u=` | 用系统默认浏览器打开 https 链接（发布页） |
 
 ## 未覆盖 / 后续
 

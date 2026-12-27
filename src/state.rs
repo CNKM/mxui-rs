@@ -24,6 +24,7 @@ pub struct AppState {
     pub busy: AtomicBool,
     pub started: i64,
     pub folders_cache: Mutex<Option<(String, serde_json::Value)>>,
+    pub update: Mutex<crate::update::UpdateState>,
 }
 
 impl AppState {

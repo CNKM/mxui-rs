@@ -58,6 +58,7 @@ const S = {
   folderOpen: new Set(),
   folderShowAll: new Set(),
   railQuery: '',
+  update: null,
 };
 
 /* ---------------- toast ---------------- */
@@ -185,6 +186,10 @@ async function pollState() {
     if (first) {
       $('#rail-count').textContent = fmtNum(st.machine_count) + ' 台';
       $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
+    }
+    if (document.querySelector('#about-upd')) {
+      try { S.update = await api('/api/update'); } catch (e) {}
+      syncAboutBadge();
     }
   } catch (e) {
     setStatus('无法连接后端', 'err');
@@ -389,12 +394,11 @@ function syncFavStar(name) {
   const on = S.favSet.has(name);
   document.querySelectorAll('#list-items [data-name]').forEach((el) => {
     if (el.dataset.name !== name) return;
-    let star = el.querySelector('.fav-star');
-    if (on && !star) {
-      star = document.createElement('span');
-      star.className = 'fav-star'; star.title = '收藏'; star.textContent = '★';
-      (el.querySelector('.row-badges') || el).prepend(star);
-    } else if (!on && star) star.remove();
+    el.querySelectorAll('.fav-btn').forEach((b) => {
+      b.classList.toggle('on', on);
+      b.title = on ? '取消收藏' : '收藏';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
   });
 }
 function reloadList() {
@@ -473,7 +477,8 @@ function rowHtml(i, r) {
   const loc = r.l || '';
   const title = loc || r.d;
   const sub = loc ? r.d : '';
-  const fav = S.favSet.has(r.n) ? '<span class="fav-star" title="收藏">★</span>' : '';
+  const favOn = S.favSet.has(r.n);
+  const fav = `<button class="fav-btn${favOn ? ' on' : ''}" title="${favOn ? '取消收藏' : '收藏'}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
   const ico = `<div class="row-ico"><img loading="lazy" src="/api/art/icon/${encodeURIComponent(r.n)}" onerror="this.parentNode.innerHTML='<span class=&quot;fallback&quot;>${esc((r.n || '?')[0])}</span>'"></div>`;
   const mt = Number(r.mt) || 0;
   const res = r.w > 0 && r.h > 0
@@ -512,7 +517,8 @@ function gridCardHtml(i, r, width) {
   const loc = r.l || '';
   const title = loc || r.d;
   const sub = loc ? r.d : (r.m || '');
-  const fav = S.favSet.has(r.n) ? '<span class="fav-star">★</span>' : '';
+  const favOn = S.favSet.has(r.n);
+  const fav = `<button class="fav-btn g-fav${favOn ? ' on' : ''}" title="${favOn ? '取消收藏' : '收藏'}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
   return `<div class="gcard ${S.selected === r.n ? 'sel' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="width:${width}px">
     ${fav}
     <div class="gcard-art">
@@ -643,6 +649,12 @@ $('#list-wrap').addEventListener('scroll', () => renderVisible(), { passive: tru
 window.addEventListener('resize', () => renderVisible());
 
 $('#list-wrap').addEventListener('click', (e) => {
+  const star = e.target.closest('.fav-btn');
+  if (star) {
+    const host = star.closest('[data-name]');
+    if (host) toggleFav(host.dataset.name);
+    return;
+  }
   const el = e.target.closest('.row,.gcard');
   if (!el) return;
   const name = el.dataset.name;
@@ -650,6 +662,7 @@ $('#list-wrap').addEventListener('click', (e) => {
   selectMachine(name);
 });
 $('#list-wrap').addEventListener('dblclick', (e) => {
+  if (e.target.closest('.fav-btn')) return;
   const el = e.target.closest('.row,.gcard');
   if (!el) return;
   runMachine(el.dataset.name);
@@ -888,17 +901,25 @@ function renderDetailBody() {
 async function toggleFavorite() {
   const d = S.detail;
   if (!d) return;
-  const add = !d.favorite;
+  await toggleFav(d.name);
+}
+
+// star on a list row / grid card (and the detail button): lit = favourited
+async function toggleFav(name) {
+  if (!name) return;
+  const add = !S.favSet.has(name);
   try {
-    await api('/api/favorite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: d.name, add }) });
-    d.favorite = add;
-    if (add) S.favSet.add(d.name); else S.favSet.delete(d.name);
-    const btn = $('#d-fav');
-    if (btn) btn.classList.toggle('on', add);
-    toast(add ? '已加入收藏' : '已取消收藏', d.name, 'ok');
-    syncFavStar(d.name);
+    await api('/api/favorite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, add }) });
+    if (add) S.favSet.add(name); else S.favSet.delete(name);
+    if (S.detail && S.detail.name === name) {
+      S.detail.favorite = add;
+      const btn = $('#d-fav');
+      if (btn) btn.classList.toggle('on', add);
+    }
+    syncFavStar(name);
+    toast(add ? '已加入收藏' : '已取消收藏', name, 'ok');
     loadFolders();
-    renderVisible();
+    if (S.folder === 'favorite' && !add) reloadList();
   } catch (e) { toast('收藏失败', e.message, 'err'); }
 }
 
@@ -1064,14 +1085,21 @@ async function openSettings(tab = 'general') {
       <div class="about-card">
         <div class="about-brand">
           <span class="about-logo">M</span>
-          <div><div class="about-name">MXUI·RS<i>v${esc(ver)}</i></div><div class="about-sub">MAME 街机前端 · Rust 后端 + 浏览器界面</div></div>
+          <div><div class="about-name">MXUI·RS</div><div class="about-sub">MAME 街机前端 · Rust 后端 + 浏览器界面</div></div>
         </div>
         <div class="about-rows">
+          <div class="about-row"><span>版本</span><span class="about-ver"><b class="mono">v${esc(ver)}</b><button type="button" class="upd-badge" id="about-upd" title="检查更新 / 立即更新">检测中…</button></span></div>
           <div class="about-row"><span>作者</span><b>PeerLessSoul</b></div>
           <div class="about-row"><span>基于</span><b>MXUI 重新构建</b></div>
           <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs" target="_blank" rel="noopener">https://github.com/CNKM/mxui-rs</a></div>
         </div>
       </div>`;
+      const ub = body.querySelector('#about-upd');
+      if (ub) {
+        ub.addEventListener('click', aboutUpdateClick);
+        syncAboutBadge();
+        api('/api/update').then((u) => { S.update = u; syncAboutBadge(); }).catch(() => {});
+      }
     }
     enhanceControls(body);
   };
@@ -1378,6 +1406,127 @@ $('#btn-audit').addEventListener('click', async () => {
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
 
+/* ---------------- self-update ---------------- */
+let updTimer = null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function checkUpdateUi() {
+  let u = null;
+  for (let i = 0; i < 12; i++) {
+    try { u = await api('/api/update'); } catch (e) { return; }
+    if (u && (u.status === 'checking' || u.status === 'idle')) { await sleep(1000); continue; }
+    break;
+  }
+  if (!u) return;
+  S.update = u;
+  if (!u.available) return;
+  // let the first-run overlay finish before covering the screen
+  for (let i = 0; i < 240; i++) {
+    const bm = document.querySelector('#boot-modal');
+    if (!bm || bm.classList.contains('gone')) break;
+    await sleep(500);
+  }
+  showUpdateModal(u);
+}
+
+function updPct(u) {
+  if (!u || !u.asset_size) return 0;
+  return Math.min(99, Math.round((u.downloaded / u.asset_size) * 100));
+}
+
+// badge right after the version number in 设置 → 关于
+function syncAboutBadge() {
+  const btn = document.querySelector('#about-upd');
+  if (!btn) return;
+  const u = S.update;
+  if (!u) { btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true; return; }
+  const st = u.status;
+  if (st === 'downloading') {
+    btn.textContent = `更新中 ${updPct(u)}%`; btn.className = 'upd-badge busy'; btn.disabled = true;
+  } else if (st === 'ready') {
+    btn.textContent = '正在重启…'; btn.className = 'upd-badge busy'; btn.disabled = true;
+  } else if (u.available) {
+    btn.textContent = `有新版 v${u.latest} · 点击更新`; btn.className = 'upd-badge new'; btn.disabled = false;
+  } else if (st === 'checking' || st === 'idle') {
+    btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true;
+  } else if (st === 'error') {
+    btn.textContent = '检测失败 · 重试'; btn.className = 'upd-badge err'; btn.disabled = false;
+  } else {
+    btn.textContent = '最新版本'; btn.className = 'upd-badge ok'; btn.disabled = false;
+  }
+}
+
+function showUpdateModal(u, autostart = false) {
+  if (document.querySelector('.modal.upd-modal')) return;
+  const notes = (u.notes || '').trim();
+  const short = notes.length > 2600 ? notes.slice(0, 2600) + '\n…' : notes;
+  const html = `
+    <div class="modal-head"><h3>发现新版本 <span class="mono upd-ver">v${esc(u.latest || '')}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+    <div class="modal-body upd-body">
+      <div class="upd-meta">当前 v${esc(u.current || '')} → 最新 v${esc(u.latest || '')}${u.published_at ? ` · ${esc(String(u.published_at).slice(0, 10))}` : ''}</div>
+      ${short ? `<div class="upd-notes">${esc(short)}</div>` : '<div class="upd-notes">修复问题并改进体验。</div>'}
+      <div class="upd-progress hidden" id="upd-progress"><div class="upd-bar"><i id="upd-fill"></i></div><span id="upd-pct">正在下载…</span></div>
+    </div>
+    <div class="modal-foot">
+      ${u.url ? `<button class="btn ghost" id="upd-page">打开发布页</button>` : ''}
+      <button class="btn ghost" id="upd-later">稍后</button>
+      ${u.asset_url ? '<button class="btn primary" id="upd-go">立即更新</button>' : ''}
+    </div>`;
+  const back = openModal(html, { cls: 'upd-modal', onClose: () => { if (updTimer) { clearInterval(updTimer); updTimer = null; } } });
+  const q = (s) => back.querySelector(s);
+  const page = q('#upd-page');
+  if (page) page.addEventListener('click', () => { fetch('/api/open-url?u=' + encodeURIComponent(u.url || '')).catch(() => {}); });
+  q('#upd-later').addEventListener('click', () => closeModal());
+  const go = q('#upd-go');
+  if (go) go.addEventListener('click', () => beginUpdate(back));
+  if (autostart && go) beginUpdate(back);
+}
+
+// download (multi-threaded) + swap + restart, with live progress in the modal and the 关于 badge
+async function beginUpdate(back) {
+  const q = (s) => back.querySelector(s);
+  const go = q('#upd-go');
+  if (go) { go.disabled = true; go.textContent = '正在下载…'; }
+  try { await api('/api/update/apply', { method: 'POST' }); }
+  catch (e) { toast('更新失败', e.message, 'err'); if (go) { go.disabled = false; go.textContent = '立即更新'; } return; }
+  const prog = q('#upd-progress'), fill = q('#upd-fill'), pct = q('#upd-pct');
+  if (prog) prog.classList.remove('hidden');
+  const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
+  if (updTimer) clearInterval(updTimer);
+  updTimer = setInterval(async () => {
+    let s;
+    try { s = await api('/api/update'); } catch (e) { return; }
+    S.update = s;
+    syncAboutBadge();
+    if (s.status === 'downloading') {
+      const p = updPct(s);
+      if (fill) fill.style.width = p + '%';
+      if (pct) pct.textContent = s.asset_size > 0 ? `正在下载新版本… ${p}%（${mb(s.downloaded)} / ${mb(s.asset_size)}）` : `正在下载新版本… ${mb(s.downloaded)}`;
+    } else if (s.status === 'ready') {
+      if (fill) fill.style.width = '100%';
+      if (pct) pct.textContent = '下载完成，正在重启程序…';
+      if (go) go.textContent = '正在重启…';
+      clearInterval(updTimer); updTimer = null;
+    } else if (s.status === 'error') {
+      if (pct) pct.textContent = '更新失败：' + (s.error || '未知错误');
+      if (go) { go.disabled = false; go.textContent = '重试'; }
+      clearInterval(updTimer); updTimer = null;
+    }
+  }, 300);
+}
+
+// click on the 关于 badge: update right away when a newer release is known, else re-check
+async function aboutUpdateClick() {
+  const btn = document.querySelector('#about-upd');
+  const u = S.update || {};
+  if (u.available) { showUpdateModal(u, true); return; }
+  if (u.status === 'downloading' || u.status === 'ready' || u.status === 'checking') return;
+  if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+  try { S.update = await api('/api/update/check', { method: 'POST' }); } catch (e) { toast('检查更新失败', e.message, 'err'); }
+  syncAboutBadge();
+  if (S.update && S.update.available) showUpdateModal(S.update, true);
+}
+
 /* ---------------- custom window chrome (frameless WebView2 window) ---------------- */
 function initWindowChrome() {
   // Only inside the native window: wry exposes window.ipc.postMessage; a plain browser does not,
@@ -1425,4 +1574,5 @@ function initWindowChrome() {
   applyTheme(S.cfg.theme || 'aurora');
   reloadList();
   loadHero();
+  setTimeout(checkUpdateUi, 1200);
 })();

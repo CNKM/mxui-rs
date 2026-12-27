@@ -16,6 +16,7 @@ mod pinyin;
 mod run;
 mod shell;
 mod state;
+mod update;
 
 pub use library::{ensure_data, spawn_audit};
 pub use state::{set_progress, AppState, Progress};
@@ -74,6 +75,7 @@ fn main() {
     let mut no_open = false;
     let mut force = false;
     let mut port_override: Option<u16> = None;
+    let mut wait_port: Option<u16> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -86,6 +88,12 @@ fn main() {
             "--port" => {
                 if i + 1 < args.len() {
                     port_override = args[i + 1].parse::<u16>().ok();
+                    i += 1;
+                }
+            }
+            "--wait-port" => {
+                if i + 1 < args.len() {
+                    wait_port = args[i + 1].parse::<u16>().ok();
                     i += 1;
                 }
             }
@@ -114,7 +122,7 @@ fn main() {
     }
     // already running with the same config (double-clicked twice): bring the existing window to
     // the front instead of starting a second server + a second window
-    if port_override.is_none() && existing_instance_port(cfg.port) {
+    if wait_port.is_none() && port_override.is_none() && existing_instance_port(cfg.port) {
         if cfg.open_browser && !no_open {
             shell::focus_existing_window("MXUI·RS");
         }
@@ -132,7 +140,16 @@ fn main() {
         busy: AtomicBool::new(false),
         started: db::now_secs(),
         folders_cache: Mutex::new(None),
+        update: Mutex::new(Default::default()),
     });
+    // check GitHub for a newer release in the background (the UI polls /api/update)
+    update::spawn_check(st.clone());
+    // a previous self-update leaves the old exe behind: remove it now that it is unlocked
+    if let Ok(p) = std::env::current_exe() {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::remove_file(d.join("mxui-rs.old.exe"));
+        }
+    }
 
     // HTTP server on its own thread with a tokio runtime; the main thread owns the app window.
     let (tx, rx) = std::sync::mpsc::channel::<u16>();
@@ -160,6 +177,16 @@ fn main() {
             })
             .await;
             ensure_data(st_srv.clone(), force);
+            // after a self-update the new process waits for the old one to release its port
+            if let Some(wp) = wait_port {
+                for _ in 0..200 {
+                    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], wp));
+                    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(120)).is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
             let mut port = start_port;
             let mut listener = None;
             for _ in 0..20 {

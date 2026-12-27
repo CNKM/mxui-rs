@@ -892,6 +892,50 @@ async fn local_only(req: axum::extract::Request, next: axum::middleware::Next) -
     next.run(req).await
 }
 
+/* ---------------- self-update ---------------- */
+
+#[derive(Deserialize)]
+struct OpenQuery {
+    u: String,
+}
+
+async fn api_open_url(Query(q): Query<OpenQuery>) -> Response {
+    let u = q.u.trim().to_string();
+    if !(u.starts_with("https://") || u.starts_with("http://")) || u.contains(' ') || u.len() > 500 {
+        return err_json(StatusCode::BAD_REQUEST, "bad url");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", &u]).creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let _ = c.spawn();
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+
+async fn api_update(State(st): State<Arc<AppState>>) -> Response {
+    let u = st.update.lock().unwrap().clone();
+    match serde_json::to_value(&u) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => err_json(StatusCode::INTERNAL_SERVER_ERROR, "serialize failed"),
+    }
+}
+
+async fn api_update_check(State(st): State<Arc<AppState>>) -> Response {
+    let st2 = st.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::update::check_now(&st2)).await;
+    api_update(State(st)).await
+}
+
+async fn api_update_apply(State(st): State<Arc<AppState>>) -> Response {
+    match crate::update::spawn_apply(st) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(index))
@@ -911,6 +955,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/fs", get(api_fs))
         .route("/api/settings", get(api_settings_get).post(api_settings_set))
         .route("/api/favorite", post(api_favorite))
+        .route("/api/update", get(api_update))
+        .route("/api/update/check", post(api_update_check))
+        .route("/api/update/apply", post(api_update_apply))
+        .route("/api/open-url", get(api_open_url))
         .route("/api/random", get(api_random))
         .route("/api/random/rate", post(api_random_rate))
         .route("/api/ips/{name}", get(api_ips_list))
