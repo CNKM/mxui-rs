@@ -213,11 +213,12 @@ window.openDirPicker = function openDirPicker(inp) {
     listEl.innerHTML = '<div class="dirpick-msg muted">读取中…</div>';
     try {
       const r = await api('/api/fs?path=' + encodeURIComponent(p || ''));
-      cur = r.path; pathInp.value = cur; selEl.textContent = cur;
+      cur = r.path; pathInp.value = cur;
+      selEl.innerHTML = esc(cur) + (r.mame ? ' <em class="dirpick-mame">含 mame.exe</em>' : '');
       upBtn.disabled = !r.parent; upBtn.dataset.parent = r.parent || '';
       rootsEl.innerHTML = (r.roots || []).map((x) => `<button type="button" class="dirpick-root${x.path === cur ? ' active' : ''}" data-p="${esc(x.path)}">${esc(x.name)}</button>`).join('');
       listEl.innerHTML = (r.dirs && r.dirs.length)
-        ? r.dirs.map((d) => `<button type="button" class="dirpick-dir" data-p="${esc(d.path)}"><svg viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><span>${esc(d.name)}</span></button>`).join('')
+        ? r.dirs.map((d) => `<button type="button" class="dirpick-dir" data-p="${esc(d.path)}"><svg viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><span>${esc(d.name)}</span>${d.mame ? '<em class="dirpick-mame">MAME</em>' : ''}</button>`).join('')
         : '<div class="dirpick-msg muted">（没有子文件夹）</div>';
     } catch (e) {
       listEl.innerHTML = `<div class="dirpick-msg err">读取失败：${esc(e.message)}</div>`;

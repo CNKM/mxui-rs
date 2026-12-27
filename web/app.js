@@ -122,6 +122,7 @@ const STAGE_LABEL = {
 /* ---------------- state poll ---------------- */
 let pollTimer = null;
 let lastCount = -1;
+let lastErrMsg = '';
 async function pollState() {
   try {
     const st = await api('/api/state');
@@ -133,10 +134,23 @@ async function pollState() {
 
     // progress / status (the progress bar lives in the 校验 ROM popup, not in the footer)
     const prog = st.progress || {};
-    if (prog.stage && prog.stage !== 'idle') {
+    if (!st.mame_exe_exists) {
+      setStatus('未找到 MAME，请打开设置', 'err');
+    } else if (prog.stage === 'error') {
+      setStatus('出错：' + String(prog.msg || '未知错误').split('\n')[0].slice(0, 60), 'err');
+    } else if (prog.stage && prog.stage !== 'idle') {
       setStatus(STAGE_LABEL[prog.stage] || prog.stage, 'busy');
     } else if (!st.running) {
-      setStatus(st.machine_count > 0 ? '就绪' : (st.mame_exe_exists ? '准备中…' : '未找到 MAME，请打开设置'), st.mame_exe_exists ? 'ok' : 'err');
+      setStatus(st.machine_count > 0 ? '就绪' : '准备中…', st.machine_count > 0 ? 'ok' : 'busy');
+    }
+    // surface a background failure once (the boot overlay shows the details itself while visible)
+    if (prog.stage === 'error') {
+      if (prog.msg !== lastErrMsg) {
+        lastErrMsg = prog.msg || '';
+        if (!document.querySelector('#boot-modal')) toast('出错', String(prog.msg || '未知错误'), 'err');
+      }
+    } else {
+      lastErrMsg = '';
     }
     updateBootModal(st, prog);
     updateAuditModal(st, prog);
@@ -1018,6 +1032,11 @@ async function openIps(name) {
 
 /* ---------------- settings ---------------- */
 $('#btn-settings').addEventListener('click', () => openSettings());
+function pathStatusText() {
+  const i = S.info || {};
+  if (!i.mame_exe_exists) return `未找到 mame.exe：${i.mame_exe || ''}`;
+  return `MAME ${i.build || '?'} · ${fmtNum(i.machine_count)} 台 · 校验 ${i.audit_at ? new Date(i.audit_at * 1000).toLocaleString() : '未校验'}${i.audit_summary ? ' · 可运行 ' + fmtNum(i.audit_summary.available) + ' 台' : ''}`;
+}
 async function openSettings(tab = 'general') {
   const cfg = S.cfg || {};
   const html = `
@@ -1064,7 +1083,7 @@ async function openSettings(tab = 'general') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">MAME 目录<small>包含 mame.exe / mame.ini / roms / dats 的目录</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="浏览文件夹…">浏览</button></div></div>
       <div class="form-row"><div class="fl">MAME 可执行文件<small>相对 MAME 目录或绝对路径</small></div><input id="st-mameexe" type="text" value="${esc(draft.mame_exe || 'mame.exe')}"></div>
-      <div class="form-row"><div class="fl">本机状态<small>${esc(S.info ? `MAME ${S.info.build || '?'} · ${fmtNum(S.info.machine_count)} 台 · 校验 ${S.info.audit_at ? new Date(S.info.audit_at * 1000).toLocaleString() : '未校验'}${S.info.audit_summary ? ' · 可运行 ' + fmtNum(S.info.audit_summary.available) + ' 台' : ''}` : '')}</small></div><div></div></div>
+      <div class="form-row"><div class="fl">本机状态<small${S.info && !S.info.mame_exe_exists ? ' style="color:var(--bad)"' : ''}>${esc(pathStatusText())}</small></div><div></div></div>
       <div class="muted" style="margin-top:8px">数据文件：SQLite 位于 <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>。修改 MAME 目录后保存会重建机台索引并重新校验 ROM。</div>`;
       body.querySelector('#st-mamedir-browse').addEventListener('click', () => openDirPicker(body.querySelector('#st-mamedir')));
     } else if (curTab === 'appearance') {
@@ -1377,6 +1396,18 @@ function updateAuditModal(st, prog) {
   const stageEl = $('#audit-stage');
   if (!stageEl) return;
   const bar = $('#audit-bar'), fill = $('#audit-fill'), pctEl = $('#audit-pct'), res = $('#audit-result');
+  if (prog && prog.stage === 'error') {
+    // the audit failed: show the reason, never pretend it finished with the old summary
+    auditUi.seen = true; auditUi.done = true;
+    bar.classList.remove('indet');
+    fill.style.width = '0%';
+    stageEl.textContent = '校验失败';
+    pctEl.textContent = '';
+    res.innerHTML = `<div class="ar-title">校验失败</div><div class="ar-note">${esc(prog.msg || '未知错误')}</div>`;
+    res.classList.remove('hidden');
+    unlockAudit();
+    return;
+  }
   const active = prog && prog.stage && prog.stage !== 'idle';
   if (active) {
     auditUi.seen = true;
@@ -1404,6 +1435,10 @@ function updateAuditModal(st, prog) {
   unlockAudit();
 }
 $('#btn-audit').addEventListener('click', async () => {
+  if (!S.info || !S.info.mame_exe_exists) {
+    toast('未找到 MAME', '请先在「设置 → 路径」里指定 MAME 目录', 'err');
+    return;
+  }
   const b = $('#btn-audit'); b.classList.add('spin');
   openAuditModal();
   try { await api('/api/audit', { method: 'POST' }); pollState(); } catch (e) {
@@ -1414,127 +1449,6 @@ $('#btn-audit').addEventListener('click', async () => {
   }
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
-
-/* ---------------- self-update ---------------- */
-let updTimer = null;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function checkUpdateUi() {
-  let u = null;
-  for (let i = 0; i < 12; i++) {
-    try { u = await api('/api/update'); } catch (e) { return; }
-    if (u && (u.status === 'checking' || u.status === 'idle')) { await sleep(1000); continue; }
-    break;
-  }
-  if (!u) return;
-  S.update = u;
-  if (!u.available) return;
-  // let the first-run overlay finish before covering the screen
-  for (let i = 0; i < 240; i++) {
-    const bm = document.querySelector('#boot-modal');
-    if (!bm || bm.classList.contains('gone')) break;
-    await sleep(500);
-  }
-  showUpdateModal(u);
-}
-
-function updPct(u) {
-  if (!u || !u.asset_size) return 0;
-  return Math.min(99, Math.round((u.downloaded / u.asset_size) * 100));
-}
-
-// badge right after the version number in 设置 → 关于
-function syncAboutBadge() {
-  const btn = document.querySelector('#about-upd');
-  if (!btn) return;
-  const u = S.update;
-  if (!u) { btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true; return; }
-  const st = u.status;
-  if (st === 'downloading') {
-    btn.textContent = `更新中 ${updPct(u)}%`; btn.className = 'upd-badge busy'; btn.disabled = true;
-  } else if (st === 'ready') {
-    btn.textContent = '正在重启…'; btn.className = 'upd-badge busy'; btn.disabled = true;
-  } else if (u.available) {
-    btn.textContent = `有新版 v${u.latest} · 点击更新`; btn.className = 'upd-badge new'; btn.disabled = false;
-  } else if (st === 'checking' || st === 'idle') {
-    btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true;
-  } else if (st === 'error') {
-    btn.textContent = '检测失败 · 重试'; btn.className = 'upd-badge err'; btn.disabled = false;
-  } else {
-    btn.textContent = '最新版本'; btn.className = 'upd-badge ok'; btn.disabled = false;
-  }
-}
-
-function showUpdateModal(u, autostart = false) {
-  if (document.querySelector('.modal.upd-modal')) return;
-  const notes = (u.notes || '').trim();
-  const short = notes.length > 2600 ? notes.slice(0, 2600) + '\n…' : notes;
-  const html = `
-    <div class="modal-head"><h3>发现新版本 <span class="mono upd-ver">v${esc(u.latest || '')}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
-    <div class="modal-body upd-body">
-      <div class="upd-meta">当前 v${esc(u.current || '')} → 最新 v${esc(u.latest || '')}${u.published_at ? ` · ${esc(String(u.published_at).slice(0, 10))}` : ''}</div>
-      ${short ? `<div class="upd-notes">${esc(short)}</div>` : '<div class="upd-notes">修复问题并改进体验。</div>'}
-      <div class="upd-progress hidden" id="upd-progress"><div class="upd-bar"><i id="upd-fill"></i></div><span id="upd-pct">正在下载…</span></div>
-    </div>
-    <div class="modal-foot">
-      ${u.url ? `<button class="btn ghost" id="upd-page">打开发布页</button>` : ''}
-      <button class="btn ghost" id="upd-later">稍后</button>
-      ${u.asset_url ? '<button class="btn primary" id="upd-go">立即更新</button>' : ''}
-    </div>`;
-  const back = openModal(html, { cls: 'upd-modal', onClose: () => { if (updTimer) { clearInterval(updTimer); updTimer = null; } } });
-  const q = (s) => back.querySelector(s);
-  const page = q('#upd-page');
-  if (page) page.addEventListener('click', () => { fetch('/api/open-url?u=' + encodeURIComponent(u.url || '')).catch(() => {}); });
-  q('#upd-later').addEventListener('click', () => closeModal());
-  const go = q('#upd-go');
-  if (go) go.addEventListener('click', () => beginUpdate(back));
-  if (autostart && go) beginUpdate(back);
-}
-
-// download (multi-threaded) + swap + restart, with live progress in the modal and the 关于 badge
-async function beginUpdate(back) {
-  const q = (s) => back.querySelector(s);
-  const go = q('#upd-go');
-  if (go) { go.disabled = true; go.textContent = '正在下载…'; }
-  try { await api('/api/update/apply', { method: 'POST' }); }
-  catch (e) { toast('更新失败', e.message, 'err'); if (go) { go.disabled = false; go.textContent = '立即更新'; } return; }
-  const prog = q('#upd-progress'), fill = q('#upd-fill'), pct = q('#upd-pct');
-  if (prog) prog.classList.remove('hidden');
-  const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
-  if (updTimer) clearInterval(updTimer);
-  updTimer = setInterval(async () => {
-    let s;
-    try { s = await api('/api/update'); } catch (e) { return; }
-    S.update = s;
-    syncAboutBadge();
-    if (s.status === 'downloading') {
-      const p = updPct(s);
-      if (fill) fill.style.width = p + '%';
-      if (pct) pct.textContent = s.asset_size > 0 ? `正在下载新版本… ${p}%（${mb(s.downloaded)} / ${mb(s.asset_size)}）` : `正在下载新版本… ${mb(s.downloaded)}`;
-    } else if (s.status === 'ready') {
-      if (fill) fill.style.width = '100%';
-      if (pct) pct.textContent = '下载完成，正在重启程序…';
-      if (go) go.textContent = '正在重启…';
-      clearInterval(updTimer); updTimer = null;
-    } else if (s.status === 'error') {
-      if (pct) pct.textContent = '更新失败：' + (s.error || '未知错误');
-      if (go) { go.disabled = false; go.textContent = '重试'; }
-      clearInterval(updTimer); updTimer = null;
-    }
-  }, 300);
-}
-
-// click on the 关于 badge: update right away when a newer release is known, else re-check
-async function aboutUpdateClick() {
-  const btn = document.querySelector('#about-upd');
-  const u = S.update || {};
-  if (u.available) { showUpdateModal(u, true); return; }
-  if (u.status === 'downloading' || u.status === 'ready' || u.status === 'checking') return;
-  if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
-  try { S.update = await api('/api/update/check', { method: 'POST' }); } catch (e) { toast('检查更新失败', e.message, 'err'); }
-  syncAboutBadge();
-  if (S.update && S.update.available) showUpdateModal(S.update, true);
-}
 
 /* ---------------- custom window chrome (frameless WebView2 window) ---------------- */
 function initWindowChrome() {

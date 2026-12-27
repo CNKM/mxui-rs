@@ -563,6 +563,8 @@ select.native-hidden { display: none !important; }
 .dirpick-dir svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--txt-3); stroke-width: 1.5; stroke-linejoin: round; }
 .dirpick-dir:hover { background: rgba(255, 255, 255, .09); }
 .dirpick-dir span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dirpick-mame { margin-left: auto; flex: none; font-style: normal; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; padding: 1px 7px; border-radius: 999px; background: rgba(52, 211, 153, .16); color: var(--ok); border: 1px solid rgba(52, 211, 153, .35); }
+.dirpick-sel .dirpick-mame { margin-left: 6px; }
 .dirpick-msg { padding: 12px; font-size: 12.5px; }
 .dirpick-msg.err { color: #fca5a5; }
 .dirpick-foot { display: flex; align-items: center; gap: 10px; }

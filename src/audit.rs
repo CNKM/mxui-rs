@@ -264,18 +264,35 @@ pub struct AuditRow {
 }
 
 /// Run the audit over all machines in DB.
+/// Zip index built on its own thread (started while listxml / DAT import is still running).
+/// The atomics carry live counts so `run_audit` can report progress while it waits for the index.
+pub struct PrebuiltIndex {
+    pub handle: std::thread::JoinHandle<ZipIndex>,
+    pub cur: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
 pub fn run_audit(
     db: &crate::db::Db,
     rom_dirs: &[PathBuf],
     sample_dirs: &[PathBuf],
-    prebuilt: Option<std::thread::JoinHandle<ZipIndex>>,
+    prebuilt: Option<PrebuiltIndex>,
     progress: &dyn Fn(&str, usize, usize),
 ) -> Result<(), String> {
     let idx = match prebuilt {
-        Some(h) => {
-            // Built in the background while listxml / DAT import was running.
-            progress("roms-index", 1, 1);
-            h.join().unwrap_or_else(|_| build_zip_index(rom_dirs, &|c, t| progress("roms-index", c, t)))
+        Some(p) => {
+            // Built in the background while listxml / DAT import was running: keep reporting
+            // the real index progress until that thread is done.
+            loop {
+                let t = p.total.load(Ordering::Relaxed);
+                let c = p.cur.load(Ordering::Relaxed).min(t);
+                progress("roms-index", if t == 0 { 0 } else { c }, t);
+                if p.handle.is_finished() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            p.handle.join().unwrap_or_else(|_| build_zip_index(rom_dirs, &|c, t| progress("roms-index", c, t)))
         }
         None => {
             progress("roms-index", 0, 0);

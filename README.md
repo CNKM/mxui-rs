@@ -12,6 +12,7 @@ MAME 的 GUI 外壳：单文件 `mxui-rs.exe`，打开就能浏览、搜索、�
 ## 特性
 
 - **机台库**：首次启动选择 MAME 目录后自动扫描 `mame.exe -listxml` 建库（5 万多台机台），之后启动秒开。
+- **首次启动引导**：自动探测 MAME 目录，找不到时弹窗选择——目录选择器给含 mame.exe 的文件夹加 MAME 标记，选错目录会直接提示；建库各阶段（读取机台列表 / 写入数据库 / DAT 资料 / 索引 ROM 压缩包 / 校验 ROM）都有数字进度，失败时显示原因并可「重试」或「打开设置」。
 - **浏览与搜索**：列表 / 封面网格两种视图（虚拟滚动）；搜索支持中文名、英文名、ROM 名、厂商和拼音首字母（`三国战纪` → `sgzj`）。
 - **筛选文件夹**：左侧栏游戏库（全部 / 收藏 / 可运行 / 缺 ROM）、机台类型、模拟状态、特性、原版克隆、厂商、年份、玩家数、显示、分辨率、刷新率、声道、控制器、CPU，以及自定义 `folders/*.ini`；分类默认折叠，点箭头展开。
 - **详情与图集**：右侧详情面板看图集（封面 / 标题 / 截图 / 框体 / 海报 / 控制面板…）、概览、资料（history / mameinfo / command / gameinit / story…）、ROM 校验结果与机台参数；图集可点开大图。
@@ -77,9 +78,11 @@ src/
 web/
   index.html   页面骨架
   styles.css   界面样式
-  ui_kit.js    自定义表单控件（下拉/数字/开关/路径）与启动等待窗
+  ui_kit.js    自定义表单控件（下拉/数字/开关/路径）
   ini_meta.js  mame.ini 318 项的类型与中文说明
-  ini_tab.js   MAME 选项页（分类页签、搜索、草稿保存）
+  ini_tab.js   MAME 选项页（分类页签、搜索、草稿保存）与目录选择器
+  boot.js      启动等待窗与首次使用引导（选择 MAME 目录、失败原因与重试）
+  update_ui.js 自动更新界面（启动检查、更新弹窗、关于页版本徽章）
   app.js       前端逻辑（虚拟滚动、文件夹树、详情、设置、IPS/高级启动）
 assets/
   icon.ico / icon_128.rgba   程序图标
@@ -133,6 +136,7 @@ SQLite 表：`machines`（机台一行一记录：名称/中英文名/年份/厂
 | POST | `/api/run` `{name, opts}` | 启动 MAME（累计游玩次数） |
 | POST | `/api/stop` | 结束当前 MAME 进程 |
 | POST | `/api/audit` | 重新校验 ROM |
+| POST | `/api/retry` | 初始化失败后重试后台建库 |
 | GET/POST | `/api/ini` | 读取 / 批量保存 mame.ini 选项 |
 | GET | `/api/fs?path=` | 目录浏览（目录选择器用） |
 | GET/POST | `/api/settings` | 读取 / 保存配置 |

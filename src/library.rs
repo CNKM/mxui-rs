@@ -48,14 +48,13 @@ fn load_cn(mame_dir: &Path) -> HashMap<String, String> {
     HashMap::new()
 }
 
-/// Run `mame -listxml`, parse, import into SQLite.
-fn import_listxml_blocking(st: &AppState) {
+/// Run `mame -listxml`, parse, import into SQLite. Returns a user-facing error on failure.
+fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
     let cfg = st.cfg.read().unwrap().clone();
     let exe = cfg.mame_exe_path();
     let mame_dir = cfg.dir();
     if !exe.is_file() {
-        set_progress(st, "idle", 0, 0);
-        return;
+        return Err(format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
     }
     set_progress(st, "listxml", 0, 0);
     let mut cmd = std::process::Command::new(&exe);
@@ -68,13 +67,7 @@ fn import_listxml_blocking(st: &AppState) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(_) => {
-            set_progress(st, "idle", 0, 0);
-            return;
-        }
-    };
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动 MAME（{}）：{}", exe.to_string_lossy(), e))?;
     let stdout = child.stdout.take();
     let parsed = match stdout {
         Some(so) => {
@@ -85,22 +78,25 @@ fn import_listxml_blocking(st: &AppState) {
         }
         None => Err("no stdout".to_string()),
     };
-    let _ = child.wait();
+    let status = child.wait();
     let (build, machines) = match parsed {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("listxml parse error: {}", e);
-            set_progress(st, "idle", 0, 0);
-            return;
+            let code = status.ok().and_then(|s| s.code()).map(|c| format!("，退出码 {}", c)).unwrap_or_default();
+            return Err(format!("读取 MAME 机台列表失败（mame.exe -listxml{}）：{}", code, e));
         }
     };
+    if machines.is_empty() {
+        return Err("mame.exe -listxml 没有返回任何机台；请确认选择的是 MAME 目录。".to_string());
+    }
     set_progress(st, "db-import", 0, machines.len() as u64);
     let cn = load_cn(&mame_dir);
     let sig = file_sig(&exe);
-    if let Err(e) = st.db.replace_machines(&machines, &build, &sig, &cn) {
-        eprintln!("db import error: {}", e);
-    }
+    st.db
+        .replace_machines(&machines, &build, &sig, &cn, &|c, t| set_progress(st, "db-import", c as u64, t as u64))
+        .map_err(|e| format!("写入机台数据库失败：{}", e))?;
     set_progress(st, "idle", 0, 0);
+    Ok(())
 }
 
 /// Import all DAT files into SQLite if they changed.
@@ -257,23 +253,30 @@ pub fn spawn_audit(st: Arc<AppState>) {
             Ok(_) => {
                 let sig = audit_sig(&mame_dir, &ini);
                 st2.db.set_meta("audit_sig", &sig);
+                set_progress(&st2, "idle", 0, 0);
             }
-            Err(e) => eprintln!("audit error: {}", e),
+            Err(e) => crate::state::set_error(&st2, format!("校验 ROM 失败：{}", e)),
         }
-        set_progress(&st2, "idle", 0, 0);
     });
 }
 
-/// Ensure DB is populated; runs in background.
+/// Ensure DB is populated; runs in background. Failures go through the progress channel
+/// (stage "error" + message) so the UI can show the reason and offer a retry.
 pub fn ensure_data(st: Arc<AppState>, force: bool) {
     if st.busy.swap(true, Ordering::SeqCst) {
+        // a build is already running (e.g. the MAME folder was changed mid-build): run again afterwards
+        st.pending_rebuild.store(true, Ordering::SeqCst);
         return;
     }
     tokio::spawn(async move {
         let st2 = st.clone();
-        let res = tokio::task::spawn_blocking(move || {
+        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            set_progress(&st2, "init", 0, 0);
             let cfg = st2.cfg.read().unwrap().clone();
             let exe = cfg.mame_exe_path();
+            if !exe.is_file() {
+                return Err(format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
+            }
             let sig = file_sig(&exe);
             let have = st2.db.machine_count();
             let need_import = force || have == 0 || st2.db.get_meta("mame_sig").as_deref() != Some(sig.as_str());
@@ -287,17 +290,30 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             let rom_dirs = audit::rom_dirs_from_ini(&ini, &mame_dir);
             let sample_dirs = audit::sample_dirs_from_ini(&ini, &mame_dir);
             // Indexing the ROM zips only reads their central directories and does not touch the
-            // database, so it runs on its own threads while listxml / DAT import is busy.
+            // database, so it runs on its own threads while listxml / DAT import is busy. The
+            // counts live in shared atomics and are reported live once the audit waits for it.
             let idx_handle = if will_audit {
                 let rd = rom_dirs.clone();
-                Some(std::thread::spawn(move || audit::build_zip_index(&rd, &|_, _| {})))
+                let cur = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let total = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let (c2, t2) = (cur.clone(), total.clone());
+                let handle = std::thread::spawn(move || {
+                    audit::build_zip_index(&rd, &|c, t| {
+                        c2.store(c, Ordering::Relaxed);
+                        t2.store(t, Ordering::Relaxed);
+                    })
+                });
+                Some(audit::PrebuiltIndex { handle, cur, total })
             } else {
                 None
             };
             if need_import {
                 // Full rebuild: skip WAL/fsync while writing the whole library.
                 st2.db.bulk_mode(true);
-                import_listxml_blocking(&st2);
+                if let Err(e) = import_listxml_blocking(&st2) {
+                    st2.db.bulk_mode(false);
+                    return Err(e);
+                }
             }
             import_dats_blocking(&st2);
             if will_audit {
@@ -306,8 +322,15 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                     set_progress(&st2, stage, cur as u64, total as u64);
                 });
                 match r {
-                    Ok(_) => st2.db.set_meta("audit_sig", &asig),
-                    Err(e) => eprintln!("audit error: {}", e),
+                    Ok(_) => {
+                        st2.db.set_meta("audit_sig", &asig);
+                    }
+                    Err(e) => {
+                        if need_import {
+                            st2.db.bulk_mode(false);
+                        }
+                        return Err(format!("校验 ROM 失败：{}", e));
+                    }
                 }
             }
             if need_import {
@@ -319,12 +342,18 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                 let db_path = st2.db.path.clone();
                 std::thread::spawn(move || db::Db::new(db_path).optimize());
             }
+            Ok(())
         })
         .await;
-        if let Err(e) = res {
-            eprintln!("background task join error: {}", e);
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => crate::state::set_error(&st, e),
+            Err(e) => crate::state::set_error(&st, format!("后台任务异常：{}", e)),
         }
         st.busy.store(false, Ordering::SeqCst);
+        if st.pending_rebuild.swap(false, Ordering::SeqCst) {
+            ensure_data(st.clone(), false);
+        }
     });
 }
 

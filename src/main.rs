@@ -138,6 +138,7 @@ fn main() {
         run: Arc::new(run::RunState::default()),
         progress: Mutex::new(Progress::default()),
         busy: AtomicBool::new(false),
+        pending_rebuild: AtomicBool::new(false),
         started: db::now_secs(),
         folders_cache: Mutex::new(None),
         update: Mutex::new(Default::default()),

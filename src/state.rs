@@ -22,6 +22,7 @@ pub struct AppState {
     pub run: Arc<run::RunState>,
     pub progress: Mutex<Progress>,
     pub busy: AtomicBool,
+    pub pending_rebuild: AtomicBool,
     pub started: i64,
     pub folders_cache: Mutex<Option<(String, serde_json::Value)>>,
     pub update: Mutex<crate::update::UpdateState>,
@@ -39,5 +40,17 @@ pub fn set_progress(st: &AppState, stage: &str, cur: u64, total: u64) {
         p.stage = stage.to_string();
         p.cur = cur;
         p.total = total;
+        p.msg.clear();
+    }
+}
+
+/// Record a background failure (stage "error" + message) so the UI can show the reason and
+/// offer a retry instead of waiting forever.
+pub fn set_error(st: &AppState, msg: impl Into<String>) {
+    if let Ok(mut p) = st.progress.lock() {
+        p.stage = "error".to_string();
+        p.cur = 0;
+        p.total = 0;
+        p.msg = msg.into();
     }
 }

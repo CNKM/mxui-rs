@@ -619,9 +619,32 @@ async fn api_stop(State(st): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn api_audit(State(st): State<Arc<AppState>>) -> Json<Value> {
+async fn api_audit(State(st): State<Arc<AppState>>) -> Response {
+    let exe = st.cfg.read().unwrap().mame_exe_path();
+    if !exe.is_file() {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            format!("未找到 MAME 可执行文件：{}。请先在「设置 → 路径」里指定 MAME 目录。", exe.to_string_lossy()),
+        );
+    }
+    // clear a previous failure right away so the audit dialog does not flash the old error
+    crate::set_progress(&st, "roms-index", 0, 0);
     crate::spawn_audit(st.clone());
-    Json(json!({ "ok": true }))
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// Retry the background build after a failure (the UI's 「重试」 button).
+async fn api_retry(State(st): State<Arc<AppState>>) -> Response {
+    let exe = st.cfg.read().unwrap().mame_exe_path();
+    if !exe.is_file() {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()),
+        );
+    }
+    crate::set_progress(&st, "init", 0, 0);
+    crate::ensure_data(st.clone(), false);
+    Json(json!({ "ok": true })).into_response()
 }
 
 async fn api_ini_get(State(st): State<Arc<AppState>>) -> Json<Value> {
@@ -669,7 +692,10 @@ async fn api_settings_get(State(st): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Json<Config>) -> Response {
-    let old_dir = st.cfg.read().unwrap().mame_dir.clone();
+    let (old_dir, old_exe) = {
+        let c = st.cfg.read().unwrap();
+        (c.mame_dir.clone(), c.mame_exe.clone())
+    };
     // window geometry is owned by the shell (written when the app window closes) — keep it
     {
         let c = st.cfg.read().unwrap();
@@ -678,6 +704,18 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
         newcfg.win_w = c.win_w;
         newcfg.win_h = c.win_h;
     }
+    let path_changed = old_dir != newcfg.mame_dir || old_exe != newcfg.mame_exe;
+    if path_changed {
+        // never accept a MAME folder without the executable: the user would just sit in front of
+        // an empty library without knowing why
+        let exe = newcfg.mame_exe_path();
+        if !exe.is_file() {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()),
+            );
+        }
+    }
     {
         let mut c = st.cfg.write().unwrap();
         *c = newcfg.clone();
@@ -685,7 +723,7 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
     if let Err(e) = config::save(&newcfg) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
-    if old_dir != newcfg.mame_dir {
+    if path_changed {
         st.reset_mame_context();
         crate::ensure_data(st.clone(), false);
     }
@@ -858,13 +896,18 @@ async fn api_fs(State(st): State<Arc<AppState>>, Query(q): Query<FsParams>) -> J
     names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     let dirs: Vec<Value> = names
         .into_iter()
-        .map(|(name, path)| json!({ "name": name, "path": path }))
+        .map(|(name, path)| {
+            let p = std::path::Path::new(&path);
+            let mame = p.join("mame.exe").is_file() || p.join("mame.ini").is_file();
+            json!({ "name": name, "path": path, "mame": mame })
+        })
         .collect();
     Json(json!({
         "path": dir.to_string_lossy().to_string(),
         "parent": parent,
         "dirs": dirs,
         "roots": roots,
+        "mame": dir.join("mame.exe").is_file() || dir.join("mame.ini").is_file(),
     }))
 }
 
@@ -951,6 +994,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/run", post(api_run))
         .route("/api/stop", post(api_stop))
         .route("/api/audit", post(api_audit))
+        .route("/api/retry", post(api_retry))
         .route("/api/ini", get(api_ini_get).post(api_ini_set))
         .route("/api/fs", get(api_fs))
         .route("/api/settings", get(api_settings_get).post(api_settings_set))

@@ -421,6 +421,7 @@ impl Db {
         build: &str,
         sig: &str,
         cn: &HashMap<String, String>,
+        progress: &dyn Fn(usize, usize),
     ) -> Result<(), String> {
         let mut c = self.conn().map_err(|e| e.to_string())?;
         let tx = c.transaction().map_err(|e| e.to_string())?;
@@ -444,7 +445,11 @@ impl Db {
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
                 )
                 .map_err(|e| e.to_string())?;
-            for (m, (loc, ctrl, cpus, detail_s, py)) in machines.iter().zip(prepared.into_iter()) {
+            let total_rows = machines.len();
+            for (i, (m, (loc, ctrl, cpus, detail_s, py))) in machines.iter().zip(prepared.into_iter()).enumerate() {
+                if i % 500 == 0 {
+                    progress(i, total_rows);
+                }
                 let disp = m
                     .displays
                     .iter()
@@ -490,6 +495,7 @@ impl Db {
                 ])
                 .map_err(|e| e.to_string())?;
             }
+            progress(total_rows, total_rows);
         }
         tx.execute_batch(INDEXES).map_err(|e| e.to_string())?;
         tx.execute(
