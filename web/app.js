@@ -527,6 +527,7 @@ async function fetchChunk(ci, gen) {
     (data.rows || []).forEach((row, i) => S.cache.set(offset + i, row));
     updateResultInfo();
     renderVisible();
+    if (jumpFirstOnLoad) { jumpFirstOnLoad = false; selectFirstResult(); }
   } catch (e) {
     if (gen === listGen) toast('加载列表失败', e.message, 'err');
   } finally {
@@ -1466,11 +1467,33 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && S.selected && tag !== 'INPUT' && tag !== 'TEXTAREA' && !$('#modal-root').lastElementChild) {
     runMachine(S.selected);
   }
+  if (e.key === 'ArrowDown' && document.activeElement === $('#search') && !$('#modal-root').lastElementChild) {
+    // ArrowDown while typing in the search box jumps to the first game of the list; with no
+    // results nothing happens
+    if ($('#search').value !== S.q) { onSearchInput(); jumpFirstOnLoad = true; }
+    else if (S.total == null) jumpFirstOnLoad = true;
+    else if (selectFirstResult()) e.preventDefault();
+    return;
+  }
   if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !$('#modal-root').lastElementChild && tag !== 'INPUT' && tag !== 'TEXTAREA') {
     e.preventDefault();
     stepSelection(e.key === 'ArrowDown' ? 1 : -1);
   }
 });
+// ArrowDown in the search box: select the first row of the list and hand the keyboard over to
+// the list (so the following arrows move through the results)
+let jumpFirstOnLoad = false;
+function selectFirstResult() {
+  if (!(S.total > 0)) return false;
+  $('#list-wrap').scrollTop = 0;
+  S.selIdx = 0;
+  const inp = $('#search');
+  if (inp) inp.blur();
+  const r = S.cache.get(0);
+  if (r) selectMachine(r.n);
+  else fetchChunk(0, listGen).then(() => { const rr = S.cache.get(0); if (rr) selectMachine(rr.n); });
+  return true;
+}
 function stepSelection(delta) {
   if (S.total == null || S.total === 0) return;
   let idx = -1;
