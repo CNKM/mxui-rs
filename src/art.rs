@@ -6,6 +6,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use zip::ZipArchive;
 
+use crate::mameini;
+
 /// An art index that has not been touched for this long is dropped (its zip handles and entry
 /// map are released); the next request for that kind simply builds it again.
 const IDLE_EVICT: Duration = Duration::from_secs(600);
@@ -40,6 +42,84 @@ fn kind_dirs(kind: &str) -> &'static [&'static str] {
         "howto" => &["howto"],
         _ => &[],
     }
+}
+
+/// ui.ini option holding the image directory list of an art kind (MAME UI search path options,
+/// added in newer MAME releases). `snap` uses the core option `snapshot_directory` instead.
+fn kind_ui_option(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "title" => "titles_directory",
+        "icon" => "icons_directory",
+        "flyer" => "flyers_directory",
+        "cabinet" => "cabinets_directory",
+        "marquee" => "marquees_directory",
+        "cpanel" => "cpanels_directory",
+        "pcb" => "pcbs_directory",
+        "cover" => "covers_directory",
+        "end" => "ends_directory",
+        "boss" => "bosses_directory",
+        "logo" => "logos_directory",
+        "score" => "scores_directory",
+        "versus" => "versus_directory",
+        "gameover" => "gameover_directory",
+        "select" => "select_directory",
+        "artpreview" => "artwork_preview_directory",
+        "howto" => "howto_directory",
+        _ => return None,
+    })
+}
+
+/// Default directory names MAME appends to every configured path entry for this kind (the
+/// default values of the ui.ini options above): `<entry>/<name>` and `<entry>/<name>.zip` are
+/// probed for each of them, so a folder holding `snap.zip`, `cabinets.zip`, ... works directly.
+fn mame_dir_names(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "snap" => &["snap"],
+        "title" => &["titles"],
+        "icon" => &["icons"],
+        "flyer" => &["flyers"],
+        "cabinet" => &["cabinets", "cabdevs"],
+        "marquee" => &["marquees"],
+        "cpanel" => &["cpanel"],
+        "pcb" => &["pcb"],
+        "cover" => &["covers"],
+        "end" => &["ends"],
+        "boss" => &["bosses"],
+        "logo" => &["logo"],
+        "score" => &["scores"],
+        "versus" => &["versus"],
+        "gameover" => &["gameover"],
+        "select" => &["select"],
+        "artpreview" => &["artwork preview", "artpreview"],
+        "howto" => &["howto"],
+        "video" => &["video"],
+        _ => &[],
+    }
+}
+
+fn push_unique(v: &mut Vec<PathBuf>, p: PathBuf) {
+    if !v.iter().any(|x| x == &p) {
+        v.push(p);
+    }
+}
+
+/// Zip files directly inside `dir` (sorted; `<dirname>.zip` first).
+fn zips_in_dir(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().map(|x| x.eq_ignore_ascii_case("zip")).unwrap_or(false))
+            .collect(),
+        Err(_) => return Vec::new(),
+    };
+    all.sort();
+    let dname = dir.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    all.sort_by_key(|p| {
+        let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if stem == dname { 0 } else { 1 }
+    });
+    all
 }
 
 const EXTS: &[&str] = &["png", "ico", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -103,62 +183,94 @@ impl ArtStore {
 
     fn build(&self, kind: &str) -> Arc<KindIndex> {
         let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut zip_files: Vec<PathBuf> = Vec::new();
+
         if let Some(ov) = self.overrides.get(kind) {
-            for seg in ov.split(';') {
-                let s = seg.trim();
-                if s.is_empty() {
+            // explicit per-kind override from config.json (`art_dirs`): `;` separated paths,
+            // each may be a directory (every zip inside belongs to this kind) or a zip file
+            for p in mameini::resolve_paths(ov, &self.mame_dir) {
+                if p.is_file() {
+                    push_unique(&mut zip_files, p);
+                } else if p.is_dir() {
+                    push_unique(&mut dirs, p.clone());
+                    for zp in zips_in_dir(&p) {
+                        push_unique(&mut zip_files, zp);
+                    }
+                }
+            }
+        } else {
+            // MAME's own configuration: the per-kind image directories are ui.ini options in
+            // newer MAME releases (titles_directory, cabinets_directory, ...), snapshots are
+            // the core option snapshot_directory in mame.ini. Values are `;` separated path
+            // lists. For every path entry MAME also probes `<entry>/<default dir name>` and,
+            // when no plain file is found, `<path>.zip` (emu_file::attempt_zipped) — so a folder
+            // holding snap.zip / cabinets.zip / ... is used directly without unpacking.
+            let ui = mameini::load_ui(&self.mame_dir);
+            let value = match kind_ui_option(kind) {
+                Some(opt) => ui.get(opt).unwrap_or_default(),
+                None if kind == "snap" => mameini::MameIni::load(&self.mame_dir.join("mame.ini"))
+                    .get("snapshot_directory")
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            for e in mameini::resolve_paths(&value, &self.mame_dir) {
+                if e.is_file() {
+                    push_unique(&mut zip_files, e);
                     continue;
                 }
-                let p = PathBuf::from(s);
-                let p = if p.is_absolute() { p } else { self.mame_dir.join(p) };
-                if p.is_dir() {
-                    dirs.push(p);
+                if e.is_dir() {
+                    push_unique(&mut dirs, e.clone());
+                }
+                for n in mame_dir_names(kind) {
+                    let z = e.join(format!("{}.zip", n));
+                    if z.is_file() {
+                        push_unique(&mut zip_files, z);
+                    }
+                    let d = e.join(n);
+                    if d.is_dir() {
+                        push_unique(&mut dirs, d);
+                    }
+                }
+                // emu_file also tries the path entry itself with a .zip suffix
+                let z2 = PathBuf::from(format!("{}.zip", e.to_string_lossy()));
+                if z2.is_file() {
+                    push_unique(&mut zip_files, z2);
                 }
             }
         }
-        if dirs.is_empty() {
+
+        // no usable MAME configuration (no ui.ini, empty option or paths that do not exist):
+        // fall back to the classic folders directly under the MAME directory (snap/, titles/,
+        // ...) and index every zip inside them, like earlier versions did
+        if dirs.is_empty() && zip_files.is_empty() {
             for d in kind_dirs(kind) {
                 let p = self.mame_dir.join(d);
                 if p.is_dir() {
-                    dirs.push(p);
+                    push_unique(&mut dirs, p.clone());
+                    for zp in zips_in_dir(&p) {
+                        push_unique(&mut zip_files, zp);
+                    }
                 }
             }
         }
+
         let mut zips: Vec<Mutex<ZipArchive<File>>> = Vec::new();
         let mut entries: HashMap<String, (usize, usize)> = HashMap::new();
-        for dir in &dirs {
-            let mut zip_paths: Vec<PathBuf> = Vec::new();
-            if let Ok(rd) = std::fs::read_dir(dir) {
-                let mut all: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("zip")).unwrap_or(false))
-                    .collect();
-                all.sort();
-                // prefer <dirname>.zip first
-                let dname = dir.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-                all.sort_by_key(|p| {
-                    let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    if stem == dname { 0 } else { 1 }
-                });
-                zip_paths = all;
-            }
-            for zp in zip_paths {
-                if let Ok(f) = File::open(&zp) {
-                    if let Ok(ar) = ZipArchive::new(f) {
-                        let zi = zips.len();
-                        let n = ar.len();
-                        for i in 0..n {
-                            if let Some(name) = ar.name_for_index(i) {
-                                let key = name.replace('\\', "/").to_ascii_lowercase();
-                                if key.ends_with('/') {
-                                    continue;
-                                }
-                                entries.entry(key).or_insert((zi, i));
+        for zp in zip_files {
+            if let Ok(f) = File::open(&zp) {
+                if let Ok(ar) = ZipArchive::new(f) {
+                    let zi = zips.len();
+                    let n = ar.len();
+                    for i in 0..n {
+                        if let Some(name) = ar.name_for_index(i) {
+                            let key = name.replace('\\', "/").to_ascii_lowercase();
+                            if key.ends_with('/') {
+                                continue;
                             }
+                            entries.entry(key).or_insert((zi, i));
                         }
-                        zips.push(Mutex::new(ar));
                     }
+                    zips.push(Mutex::new(ar));
                 }
             }
         }

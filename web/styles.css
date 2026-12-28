@@ -365,12 +365,19 @@ a { color: var(--accent); }
 .info-block .info-text { margin-top: 4px; max-height: 420px; overflow-y: auto; }
 .muted { color: var(--txt-3); font-size: 12.5px; }
 
-.rom-table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-family: var(--mono); }
-.rom-table th { text-align: left; color: var(--txt-3); font-weight: 600; padding: 5px 6px; border-bottom: 1px solid var(--line); position: sticky; top: -14px; background: rgba(10, 13, 22, .92); backdrop-filter: blur(6px); }
-.rom-table td { padding: 5px 6px; border-bottom: 1px solid rgba(255, 255, 255, .045); color: var(--txt-2); word-break: break-all; }
-.rom-table td.r { text-align: right; white-space: nowrap; }
-.rom-table tr:hover td { background: rgba(255, 255, 255, .03); }
+.rom-list { display: flex; flex-direction: column; }
+.rom-row { padding: 6px 2px; border-bottom: 1px solid rgba(255, 255, 255, .045); }
+.rom-row:hover { background: rgba(255, 255, 255, .03); }
+.rom-l1 { display: flex; align-items: baseline; gap: 6px; font-family: var(--mono); font-size: 11.5px; color: var(--txt); }
+.rom-file { overflow-wrap: anywhere; }
+.rom-size { margin-left: auto; padding-left: 10px; white-space: nowrap; color: var(--txt-2); font-variant-numeric: tabular-nums; }
+.rom-l2 { display: flex; align-items: baseline; gap: 8px; margin-top: 3px; font-family: var(--mono); font-size: 10.5px; color: var(--txt-3); }
+.rom-crc { letter-spacing: .3px; }
+.rom-region { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rom-tag { flex: none; padding: 0 5px; border-radius: 4px; background: rgba(255, 255, 255, .05); border: 1px solid var(--line); color: var(--txt-3); font-size: 10px; line-height: 1.55; white-space: nowrap; }
+.rom-legend { margin-top: 8px; font-size: 11px; line-height: 1.6; color: var(--txt-3); }
 .st-good { color: var(--ok); }
+.rom-l2 .st-good { font-size: 12px; line-height: 1; }
 .st-bad { color: var(--warn); }
 .st-nodump { color: var(--bad); }
 

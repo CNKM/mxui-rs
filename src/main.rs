@@ -9,6 +9,8 @@ mod audit;
 mod config;
 mod dats;
 mod db;
+mod folders;
+mod ips;
 mod library;
 mod listxml;
 mod mameini;
@@ -212,7 +214,7 @@ fn main() {
             // warm the expensive caches (art zip indexes, folder counters) off the UI path
             {
                 let st_warm = st_srv.clone();
-                std::thread::spawn(move || api::warm_caches(st_warm));
+                std::thread::spawn(move || folders::warm_caches(st_warm));
             }
             let app = api::router(st_srv.clone());
             if let Err(e) = axum::serve(listener, app).await {

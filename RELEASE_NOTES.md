@@ -1,3 +1,18 @@
+# MXUI·RS v1.6.0
+
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
+
+## v1.6.0 更新（相对 v1.5.6）
+
+- **按 MAME 自己的配置找图**：标题、图标、海报、框体、控制面板、PCB、说明书等图片改为读取 MAME `ui.ini` 的目录选项（`titles_directory`、`icons_directory`、`cabinets_directory` 等，截图读 `mame.ini` 的 `snapshot_directory`），并按 MAME 的规则探测 `<目录>/<默认子目录>` 与 `<目录>.zip`；图片包放在 MAME 目录之外（例如 MameEXT）时不用再手工配置，`art_dirs` 手动覆盖仍然可用。
+- **DAT / 历史 / 中文名沿 `historypath` 查找**：mameinfo、command、gameinit、story、sysinfo、history、scores3、`mame_cn.lst` 不再只认 `<mame 目录>/dats`，而是按 `ui.ini` 的 `historypath` 顺序查找（MAME 默认 `history;dats;.`）。
+- **自定义文件夹沿 `categorypath` 查找**：`folders/*.ini` 支持 MAME 的 `categorypath` 多目录，重名文件夹自动去重。
+- **ROM 列表重新排版**：详情页 ROM 标签页由挤在一起、文字被逐字拆断的五列表格改成两行式清单——第一行是文件名 + 父集 / 可选小标签 + 右对齐的大小，第二行是 CRC、区域和状态；校验通过用绿色 ✅ 标识（坏转储 / 无转储仍显示文字），表格下方附一行图例。
+- **代码解耦**：IPS 补丁逻辑从 `run.rs` 拆到 `ips.rs`，文件夹树构建从 `api.rs` 拆到 `folders.rs`。
+- **性能**：`/api/state` 由每次轮询约 15 次数据库连接改为单连接快照；列表、详情、随机、文件夹、IPS 等耗时接口改到阻塞线程池执行，不再占用异步工作线程；自定义文件夹计数由逐个查询改为一次扫描后的内存比对；收藏判断改为单条索引查询。
+- **健壮性**：`config.json` 改为先写临时文件再重命名，写入中途出错不会留下半个配置文件。
+
 # MXUI·RS v1.5.6
 
 MAME 的 GUI 外壳（作者 PeerLessSoul）。

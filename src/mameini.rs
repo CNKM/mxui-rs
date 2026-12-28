@@ -131,18 +131,55 @@ impl MameIni {
     }
 
     pub fn resolve_list(&self, key: &str, mame_dir: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if let Some(v) = self.get(key) {
-            for seg in v.split(';') {
-                let s = seg.trim();
-                if s.is_empty() {
-                    continue;
-                }
-                let p = PathBuf::from(s);
-                let p = if p.is_absolute() { p } else { mame_dir.join(p) };
-                out.push(p);
-            }
-        }
-        out
+        resolve_paths(&self.get(key).unwrap_or_default(), mame_dir)
     }
+}
+
+/// Resolve a `;` separated MAME path list (multipath option) against the MAME folder.
+pub fn resolve_paths(value: &str, mame_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for seg in value.split(';') {
+        let s = seg.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(s);
+        out.push(if p.is_absolute() { p } else { mame_dir.join(p) });
+    }
+    out
+}
+
+/// Load MAME's UI options file (`ui.ini`); it uses the same `key value` format as `mame.ini`.
+/// Newer MAME releases keep the image directory options there (`titles_directory`,
+/// `cabinets_directory`, ...) and the search path lists (`historypath`, `categorypath`).
+pub fn load_ui(mame_dir: &Path) -> MameIni {
+    MameIni::load(&mame_dir.join("ui.ini"))
+}
+
+/// First existing `name` inside one of `dirs`.
+pub fn find_file(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Directories searched for DAT / history files (`mameinfo.dat`, `history.xml`, ...):
+/// `ui.ini` `historypath` (MAME's default `history;dats;.`), or the classic `history`, `dats`
+/// and the MAME folder itself when the option is missing.
+pub fn history_dirs(mame_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = resolve_paths(&load_ui(mame_dir).get("historypath").unwrap_or_default(), mame_dir);
+    if dirs.is_empty() {
+        dirs.push(mame_dir.join("history"));
+        dirs.push(mame_dir.join("dats"));
+        dirs.push(mame_dir.to_path_buf());
+    }
+    dirs
+}
+
+/// Directories searched for `folders/*.ini` category lists: `ui.ini` `categorypath`
+/// (MAME's default `folders`).
+pub fn category_dirs(mame_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = resolve_paths(&load_ui(mame_dir).get("categorypath").unwrap_or_default(), mame_dir);
+    if dirs.is_empty() {
+        dirs.push(mame_dir.join("folders"));
+    }
+    dirs
 }

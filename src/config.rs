@@ -145,7 +145,11 @@ pub fn save(cfg: &Config) -> std::io::Result<()> {
     let dir = config_dir();
     std::fs::create_dir_all(&dir)?;
     let s = serde_json::to_string_pretty(cfg).unwrap_or_else(|_| "{}".to_string());
-    std::fs::write(config_path(), s)
+    // write a temp file and rename it over config.json: a crash or a full disk mid-write must
+    // never leave a truncated config behind (rename replaces the file atomically on Windows too)
+    let tmp = dir.join("config.json.tmp");
+    std::fs::write(&tmp, s)?;
+    std::fs::rename(&tmp, config_path())
 }
 
 pub fn exe_dir() -> PathBuf {

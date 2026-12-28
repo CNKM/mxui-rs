@@ -614,15 +614,6 @@ impl Db {
         Ok(n)
     }
 
-    pub fn dat_count(&self, kind: &str) -> i64 {
-        let c = match self.conn() {
-            Ok(c) => c,
-            Err(_) => return 0,
-        };
-        c.query_row("SELECT COUNT(*) FROM dats WHERE kind=?1", params![kind], |r| r.get(0))
-            .unwrap_or(0)
-    }
-
     pub fn machine_info(&self, name: &str) -> Value {
         let mut out = serde_json::Map::new();
         if let Ok(c) = self.conn() {
@@ -933,20 +924,93 @@ impl Db {
         }
     }
 
-    /// Library-wide counters for the list toolbar:
-    /// (total plays, machines played, machines rated, sum of their 好玩度 scores).
-    pub fn list_stats(&self) -> (i64, i64, i64, i64) {
+    /// Is this machine a favorite? (one indexed lookup instead of loading the whole list)
+    pub fn is_favorite(&self, name: &str) -> bool {
+        match self.conn() {
+            Ok(c) => c.query_row("SELECT 1 FROM favorites WHERE name=?1", params![name], |_| Ok(())).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// Cache key of the folder tree, in one connection: (machines_at, audit_at, favorites joined).
+    pub fn folders_fingerprint(&self) -> (String, String, String) {
         let c = match self.conn() {
             Ok(c) => c,
-            Err(_) => return (0, 0, 0, 0),
+            Err(_) => return (String::new(), String::new(), String::new()),
         };
-        let plays: i64 = c.query_row("SELECT COALESCE(SUM(count),0) FROM plays", [], |r| r.get(0)).unwrap_or(0);
-        let played: i64 = c.query_row("SELECT COUNT(*) FROM plays", [], |r| r.get(0)).unwrap_or(0);
-        let (rated, sum): (i64, i64) = c
-            .query_row("SELECT COUNT(*), COALESCE(SUM(score),0) FROM rating WHERE score <> 0", [], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap_or((0, 0));
-        (plays, played, rated, sum)
+        let meta = |k: &str| -> String {
+            c.query_row("SELECT v FROM meta WHERE k=?1", params![k], |r| r.get::<_, String>(0))
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        let mut favs: Vec<String> = Vec::new();
+        if let Ok(mut st) = c.prepare("SELECT name FROM favorites ORDER BY added_at, name") {
+            if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                for r in rows.flatten() {
+                    favs.push(r);
+                }
+            }
+        }
+        (meta("machines_at"), meta("audit_at"), favs.join(","))
     }
+
+    /// Everything `/api/state` reports, from a single connection: the UI polls it every few
+    /// seconds and opening ~15 connections (each with its own PRAGMAs) per poll was wasteful.
+    pub fn state_snapshot(&self) -> StateSnapshot {
+        let mut s = StateSnapshot::default();
+        let c = match self.conn() {
+            Ok(c) => c,
+            Err(_) => return s,
+        };
+        if let Ok(mut st) = c.prepare("SELECT v FROM meta WHERE k=?1") {
+            let mut get = |k: &str| -> String {
+                st.query_row(params![k], |r| r.get::<_, String>(0)).optional().ok().flatten().unwrap_or_default()
+            };
+            s.build = get("build");
+            s.machines_at = get("machines_at");
+            s.audit_at = get("audit_at");
+            let summary = get("audit_summary");
+            s.audit_summary = serde_json::from_str::<Value>(&summary).ok();
+        }
+        s.machine_count = c.query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0)).unwrap_or(0);
+        if let Ok(mut st) = c.prepare("SELECT kind, COUNT(*) FROM dats GROUP BY kind") {
+            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                for (kind, n) in rows.flatten() {
+                    s.dat_counts.insert(kind, n);
+                }
+            }
+        }
+        s.favorites = c.query_row("SELECT COUNT(*) FROM favorites", [], |r| r.get(0)).unwrap_or(0);
+        s.plays = c.query_row("SELECT COALESCE(SUM(count),0) FROM plays", [], |r| r.get(0)).unwrap_or(0);
+        s.played = c.query_row("SELECT COUNT(*) FROM plays", [], |r| r.get(0)).unwrap_or(0);
+        if let Ok((rated, sum)) = c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(score),0) FROM rating WHERE score <> 0",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        ) {
+            s.rated = rated;
+            s.rating_sum = sum;
+        }
+        s
+    }
+}
+
+/// One-connection snapshot of every counter `/api/state` reports (see `Db::state_snapshot`).
+#[derive(Default)]
+pub struct StateSnapshot {
+    pub machine_count: i64,
+    pub build: String,
+    pub machines_at: String,
+    pub audit_at: String,
+    pub audit_summary: Option<Value>,
+    pub dat_counts: HashMap<String, i64>,
+    pub favorites: i64,
+    pub plays: i64,
+    pub played: i64,
+    pub rated: i64,
+    pub rating_sum: i64,
 }
 
 #[derive(Clone, Default)]
@@ -990,14 +1054,19 @@ pub fn read_folder_file(path: &Path) -> Vec<String> {
 
 pub fn list_custom_folders(mame_dir: &Path) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    let dir = mame_dir.join("folders");
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("ini")).unwrap_or(false)).collect();
-        files.sort();
-        for f in files {
-            let stem = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let names = read_folder_file(&f);
-            out.push((stem, names));
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dir in crate::mameini::category_dirs(mame_dir) {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("ini")).unwrap_or(false)).collect();
+            files.sort();
+            for f in files {
+                let stem = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                if !seen.insert(stem.to_lowercase()) {
+                    continue;
+                }
+                let names = read_folder_file(&f);
+                out.push((stem, names));
+            }
         }
     }
     out

@@ -36,7 +36,12 @@ fn cn_file_path(mame_dir: &Path) -> Option<PathBuf> {
         mame_dir.join("mame_cn.lst"),
         mame_dir.join("lang").join("Chinese_Simplified").join("mame_cn.lst"),
     ];
-    cands.into_iter().find(|p| p.is_file())
+    if let Some(p) = cands.into_iter().find(|p| p.is_file()) {
+        return Some(p);
+    }
+    // also look in the ui.ini `historypath` folders (e.g. a dats folder outside the MAME dir)
+    let hd = crate::mameini::history_dirs(mame_dir);
+    crate::mameini::find_file(&hd, "mame_cn.lst").or_else(|| crate::mameini::find_file(&hd, "mame_cn_utf8.lst"))
 }
 
 fn load_cn(mame_dir: &Path) -> HashMap<String, String> {
@@ -174,21 +179,27 @@ fn note_fail(failed: &mut Option<String>, name: &str, r: Result<(), String>) {
 fn import_dats_blocking(st: &AppState) -> Result<(), String> {
     let cfg = st.cfg.read().unwrap().clone();
     let mame_dir = cfg.dir();
-    let ddir = mame_dir.join("dats");
-    let files: Vec<(&str, PathBuf)> = vec![
-        ("mameinfo", ddir.join("mameinfo.dat")),
-        ("messinfo", ddir.join("messinfo.dat")),
-        ("command", ddir.join("command.dat")),
-        ("gameinit", ddir.join("gameinit.dat")),
-        ("story", ddir.join("story.dat")),
-        ("sysinfo", ddir.join("sysinfo.dat")),
-        ("history", ddir.join("history.xml")),
-        ("scores", ddir.join("scores3.htm")),
-        ("cn", cn_file_path(&mame_dir).unwrap_or_else(|| ddir.join("mame_cn.lst"))),
+    // DAT / history files are searched along ui.ini's `historypath` (MAME's default is
+    // `history;dats;.`; e.g. `dats;G:\...\MameEXT\dats`), not only in `<mame_dir>\dats`.
+    let hdirs = crate::mameini::history_dirs(&mame_dir);
+    let find = |name: &str| -> Option<PathBuf> { crate::mameini::find_file(&hdirs, name) };
+    let files: Vec<(&str, Option<PathBuf>)> = vec![
+        ("mameinfo", find("mameinfo.dat")),
+        ("messinfo", find("messinfo.dat")),
+        ("command", find("command.dat")),
+        ("gameinit", find("gameinit.dat")),
+        ("story", find("story.dat")),
+        ("sysinfo", find("sysinfo.dat")),
+        ("history", find("history.xml")),
+        ("scores", find("scores3.htm")),
+        ("cn", cn_file_path(&mame_dir)),
     ];
     let mut sig_parts: Vec<String> = Vec::new();
-    for (_, p) in &files {
-        sig_parts.push(file_sig(p));
+    for (name, p) in &files {
+        sig_parts.push(match p {
+            Some(p) => file_sig(p),
+            None => format!("{}:missing", name),
+        });
     }
     let sig = sig_parts.join("|");
     if st.db.get_meta("dats_sig").as_deref() == Some(sig.as_str()) {
@@ -199,14 +210,14 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
     set_progress(st, "dats", 0, total_steps);
     // Parse every DAT concurrently (they are independent files), then import the results
     // sequentially — SQLite is single-writer.
-    let hist_path = ddir.join("history.xml");
-    let sc_path = ddir.join("scores3.htm");
+    let hist_path = find("history.xml");
+    let sc_path = find("scores3.htm");
     let (info_map, small_maps, hist, scores, cn) = std::thread::scope(|s| {
         let h_info = s.spawn(|| {
             let mut map: HashMap<String, String> = HashMap::new();
             for (name, p) in &files {
                 if *name == "mameinfo" || *name == "messinfo" {
-                    if let Some(t) = dats::read_text_file(p) {
+                    if let Some(t) = p.as_deref().and_then(dats::read_text_file) {
                         for (names, body) in dats::parse_info_dat(&t) {
                             for n in names {
                                 map.entry(n).or_insert_with(|| body.clone());
@@ -221,7 +232,7 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
             let mut out: Vec<(&str, HashMap<String, String>)> = Vec::new();
             for (name, p) in &files {
                 if matches!(*name, "command" | "gameinit" | "story" | "sysinfo") {
-                    if let Some(t) = dats::read_text_file(p) {
+                    if let Some(t) = p.as_deref().and_then(dats::read_text_file) {
                         let mut map: HashMap<String, String> = HashMap::new();
                         for (names, body) in dats::parse_info_dat(&t) {
                             for n in names {
@@ -236,14 +247,8 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
             }
             out
         });
-        let h_hist = s.spawn(|| if hist_path.is_file() { Some(dats::parse_history_xml(&hist_path)) } else { None });
-        let h_scores = s.spawn(|| {
-            if sc_path.is_file() {
-                dats::read_text_file(&sc_path).map(|t| dats::parse_scores_html(&t))
-            } else {
-                None
-            }
-        });
+        let h_hist = s.spawn(|| hist_path.as_deref().map(dats::parse_history_xml));
+        let h_scores = s.spawn(|| sc_path.as_deref().and_then(dats::read_text_file).map(|t| dats::parse_scores_html(&t)));
         let h_cn = s.spawn(|| load_cn(&mame_dir));
         (
             h_info.join().unwrap_or_default(),

@@ -905,19 +905,35 @@ function renderDetailBody() {
     const roms = d.roms || [];
     const disks = d.disks || [];
     const samples = d.samples || [];
+    const ST = [
+      ['✅', 'st-good', 'good：校验通过'],
+      ['坏转储', 'st-bad', 'baddump：转储数据有误'],
+      ['无转储', 'st-nodump', 'nodump：该 ROM 尚未被转储'],
+    ];
+    const stTag = (s) => {
+      const [t, c, tip] = ST[s === 0 ? 0 : s === 1 ? 1 : 2];
+      return `<span class="${c}" title="${tip}">${t}</span>`;
+    };
     let html = `<div class="sec-title">ROM (${roms.length})</div>`;
     if (roms.length) {
-      html += `<table class="rom-table"><thead><tr><th>文件</th><th class="r">大小</th><th>CRC</th><th>状态</th><th>区域</th></tr></thead><tbody>`;
+      html += `<div class="rom-list">`;
       for (const r of roms) {
-        const st = r.status === 0 ? '<span class="st-good">good</span>' : r.status === 1 ? '<span class="st-bad">baddump</span>' : '<span class="st-nodump">nodump</span>';
-        html += `<tr><td>${esc(r.name)}${r.merge ? ` <span style="color:var(--txt-3)">← ${esc(r.merge)}</span>` : ''}${r.optional ? ' <span style="color:var(--txt-3)">(可选)</span>' : ''}</td><td class="r">${fmtSize(r.size)}</td><td>${esc((r.crc || 0).toString(16).padStart(8, '0'))}</td><td>${st}</td><td>${esc(r.region || '')}</td></tr>`;
+        let tags = '';
+        if (r.merge) {
+          tags += r.merge !== r.name
+            ? `<span class="rom-tag" title="该文件取自父集 ROM：${esc(r.merge)}">← 父集 ${esc(r.merge)}</span>`
+            : `<span class="rom-tag" title="该文件与父集同名，直接使用父集里的">父集</span>`;
+        }
+        if (r.optional) tags += `<span class="rom-tag" title="可选 ROM：缺少也能运行">可选</span>`;
+        html += `<div class="rom-row"><div class="rom-l1"><span class="rom-file">${esc(r.name)}</span>${tags}<span class="rom-size">${fmtSize(r.size)}</span></div><div class="rom-l2"><span class="rom-crc">${esc((r.crc || 0).toString(16).padStart(8, '0'))}</span><span class="rom-region">${esc(r.region || '')}</span>${stTag(r.status)}</div></div>`;
       }
-      html += `</tbody></table>`;
+      html += `</div>`;
+      html += `<div class="rom-legend"><span class="st-good">✅</span> = 校验通过 · 父集 = 取自父集的同名文件（合并集不重复存放） · 可选 = 缺少也能运行 · 坏转储 / 无转储 = 原始转储有问题或缺失</div>`;
     } else html += `<div class="muted">无机台 ROM（可能为设备或软件列表机台）。</div>`;
     if (disks.length) {
-      html += `<div class="sec-title">硬盘 CHD (${disks.length})</div><table class="rom-table"><thead><tr><th>名称</th><th>状态</th><th>区域</th></tr></thead><tbody>`;
-      for (const k of disks) html += `<tr><td>${esc(k.name)}</td><td>${k.status === 0 ? 'good' : k.status === 1 ? 'baddump' : 'nodump'}</td><td>${esc(k.region || '')}</td></tr>`;
-      html += `</tbody></table>`;
+      html += `<div class="sec-title">硬盘 CHD (${disks.length})</div><div class="rom-list">`;
+      for (const k of disks) html += `<div class="rom-row"><div class="rom-l1"><span class="rom-file">${esc(k.name)}</span></div><div class="rom-l2"><span class="rom-region">${esc(k.region || '')}</span>${stTag(k.status)}</div></div>`;
+      html += `</div>`;
     }
     if (samples.length) {
       html += `<div class="sec-title">采样音效 (${samples.length})</div><div class="tag-list">${samples.map((s) => `<span class="tag">${esc(s)}</span>`).join('')}</div>`;

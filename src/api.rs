@@ -1,6 +1,8 @@
 use crate::art;
 use crate::config::{self, Config};
-use crate::db::{list_custom_folders, read_folder_file, GamesQuery};
+use crate::db::{read_folder_file, GamesQuery};
+use crate::folders;
+use crate::ips;
 use crate::mameini::MameIni;
 use crate::run::{self, RunOpts};
 use axum::body::Body;
@@ -12,7 +14,6 @@ use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -72,14 +73,19 @@ async fn static_file(Path(path): Path<String>) -> Response {
 }
 
 async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
+    // The UI polls this every few seconds: collect every DB counter in one blocking call (one
+    // connection) instead of ~15 connection opens, and keep the SQLite work off the async worker.
+    let snap = {
+        let st_db = st.clone();
+        tokio::task::spawn_blocking(move || st_db.db.state_snapshot()).await.unwrap_or_default()
+    };
     let cfg = st.cfg.read().unwrap().clone();
     let prog = st.progress.lock().unwrap().clone();
     let running = st.run.current.lock().unwrap().as_ref().map(|r| {
         json!({ "name": r.name, "pid": r.pid, "started": r.started, "args": r.args })
     });
     let last_exit = st.run.last_exit.lock().unwrap().clone();
-    let db = &st.db;
-    let list_stats = db.list_stats();
+    let dat = |k: &str| snap.dat_counts.get(k).copied().unwrap_or(0);
     Json(json!({
         "version": config::VERSION,
         "config_dir": config::config_dir().to_string_lossy(),
@@ -88,30 +94,30 @@ async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
         "mame_ini": PathBuf::from(&cfg.mame_dir).join("mame.ini").is_file(),
         "mame_exe": cfg.mame_exe_path().to_string_lossy(),
         "mame_exe_exists": cfg.mame_exe_path().is_file(),
-        "build": db.get_meta("build").unwrap_or_default(),
-        "machine_count": db.machine_count(),
-        "machines_at": db.get_meta("machines_at").unwrap_or_default(),
-        "audit_at": db.get_meta("audit_at").unwrap_or_default(),
-        "audit_summary": db.get_meta("audit_summary").and_then(|s| serde_json::from_str::<Value>(&s).ok()),
+        "build": snap.build,
+        "machine_count": snap.machine_count,
+        "machines_at": snap.machines_at,
+        "audit_at": snap.audit_at,
+        "audit_summary": snap.audit_summary,
         "dats": {
-            "mameinfo": db.dat_count("mameinfo"),
-            "command": db.dat_count("command"),
-            "gameinit": db.dat_count("gameinit"),
-            "history": db.dat_count("history"),
-            "scores": db.dat_count("scores"),
-            "story": db.dat_count("story"),
-            "sysinfo": db.dat_count("sysinfo"),
+            "mameinfo": dat("mameinfo"),
+            "command": dat("command"),
+            "gameinit": dat("gameinit"),
+            "history": dat("history"),
+            "scores": dat("scores"),
+            "story": dat("story"),
+            "sysinfo": dat("sysinfo"),
         },
         "progress": prog,
         "busy": st.busy.load(Ordering::Relaxed),
         "running": running,
         "last_exit": last_exit,
-        "favorites": db.favorites().len(),
-        "plays": list_stats.0,
-        "played": list_stats.1,
+        "favorites": snap.favorites,
+        "plays": snap.plays,
+        "played": snap.played,
         "rating": {
-            "rated": list_stats.2,
-            "avg": if list_stats.2 > 0 { (list_stats.3 as f64 / list_stats.2 as f64 * 10.0).round() / 10.0 } else { 0.0 },
+            "rated": snap.rated,
+            "avg": if snap.rated > 0 { (snap.rating_sum as f64 / snap.rated as f64 * 10.0).round() / 10.0 } else { 0.0 },
         },
     }))
 }
@@ -139,7 +145,9 @@ struct GamesParams {
 fn resolve_folder(st: &Arc<AppState>, folder: &str) -> (String, Option<Vec<String>>) {
     if let Some(cf) = folder.strip_prefix("custom:") {
         let mame_dir = st.cfg.read().unwrap().dir();
-        let path = mame_dir.join("folders").join(format!("{}.ini", cf));
+        let name = format!("{}.ini", cf);
+        let dirs = crate::mameini::category_dirs(&mame_dir);
+        let path = crate::mameini::find_file(&dirs, &name).unwrap_or_else(|| mame_dir.join("folders").join(&name));
         ("all".to_string(), Some(read_folder_file(&path)))
     } else {
         (folder.to_string(), None)
@@ -166,23 +174,33 @@ async fn api_games(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>
         total: p.total,
         names,
     };
-    match st.db.query_games(&q) {
-        Ok((total, rows)) => Json(json!({ "total": total, "rows": rows })).into_response(),
-        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+    // list queries are full-table scans / sorts: run them on the blocking pool, not on a tokio worker
+    let st_db = st.clone();
+    match tokio::task::spawn_blocking(move || st_db.db.query_games(&q)).await {
+        Ok(Ok((total, rows))) => Json(json!({ "total": total, "rows": rows })).into_response(),
+        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
 async fn api_game(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Response {
-    match st.db.machine_detail(&name) {
-        Ok(Some(mut v)) => {
-            let fav = st.db.favorites().contains(&name);
+    let st_db = st.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let detail = st_db.db.machine_detail(&name);
+        let fav = st_db.db.is_favorite(&name);
+        (detail, fav)
+    })
+    .await;
+    match res {
+        Ok((Ok(Some(mut v)), fav)) => {
             if let Some(o) = v.as_object_mut() {
                 o.insert("favorite".into(), json!(fav));
             }
             Json(v).into_response()
         }
-        Ok(None) => err_json(StatusCode::NOT_FOUND, "machine not found"),
-        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Ok((Ok(None), _)) => err_json(StatusCode::NOT_FOUND, "machine not found"),
+        Ok((Err(e), _)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -232,67 +250,24 @@ fn art_response(st: &Arc<AppState>, kind: &str, name: &str, idx: u32) -> Respons
     }
 }
 
-fn node(id: &str, zh: &str, en: &str, count: i64) -> Value {
-    json!({ "id": id, "zh": zh, "en": en, "count": count })
-}
-
-fn node_kids(id: &str, zh: &str, en: &str, kids: Vec<Value>) -> Value {
-    let count: i64 = kids.iter().filter_map(|k| k.get("count").and_then(|c| c.as_i64())).sum();
-    json!({ "id": id, "zh": zh, "en": en, "count": count, "children": kids })
-}
-
-fn folder_dir_sig(mame_dir: &std::path::Path) -> String {
-    let dir = mame_dir.join("folders");
-    let mut parts: Vec<String> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let mt = std::fs::metadata(&p)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            parts.push(format!("{}:{}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), mt));
-        }
-    }
-    parts.sort();
-    parts.join(",")
-}
-
-fn folders_key(st: &Arc<AppState>, mame_dir: &std::path::Path) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        st.db.get_meta("machines_at").unwrap_or_default(),
-        st.db.get_meta("audit_at").unwrap_or_default(),
-        st.db.favorites().join(","),
-        folder_dir_sig(mame_dir)
-    )
-}
-
 async fn api_folders(State(st): State<Arc<AppState>>) -> Json<Value> {
-    let mame_dir = st.cfg.read().unwrap().dir();
-    let key = folders_key(&st, &mame_dir);
-    if let Some((k, v)) = st.folders_cache.lock().unwrap().as_ref() {
-        if *k == key {
-            return Json(v.clone());
+    // the folder tree is a full scan of `machines` on a cache miss: keep it off the async workers
+    let st_db = st.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        let mame_dir = st_db.cfg.read().unwrap().dir();
+        let key = folders::folders_key(&st_db, &mame_dir);
+        if let Some((k, v)) = st_db.folders_cache.lock().unwrap().as_ref() {
+            if *k == key {
+                return v.clone();
+            }
         }
-    }
-    let v = build_folders(&st, &mame_dir);
-    *st.folders_cache.lock().unwrap() = Some((key, v.clone()));
+        let v = folders::build_folders(&st_db, &mame_dir);
+        *st_db.folders_cache.lock().unwrap() = Some((key, v.clone()));
+        v
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "folders": [] }));
     Json(v)
-}
-
-/// Warm the folder counts right after the server starts (the art indexes are warmed by
-/// `spawn_art_warmer` once the library build is done, so they do not compete with it).
-pub fn warm_caches(st: Arc<AppState>) {
-    let mame_dir = st.cfg.read().unwrap().dir();
-    let key = folders_key(&st, &mame_dir);
-    let cached = st.folders_cache.lock().unwrap().as_ref().map(|(k, _)| k.clone());
-    if cached.as_deref() != Some(key.as_str()) {
-        let v = build_folders(&st, &mame_dir);
-        *st.folders_cache.lock().unwrap() = Some((key, v));
-    }
 }
 
 /// Warm the art indexes one at a time on a background thread, but only after the library build
@@ -336,279 +311,6 @@ pub fn spawn_art_warmer(st: Arc<AppState>) {
             art.evict_idle(None);
         }
     });
-}
-
-fn top_counts(m: HashMap<String, i64>, limit: usize) -> Vec<(String, i64)> {
-    let mut v: Vec<(String, i64)> = m.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.truncate(limit);
-    v
-}
-
-fn num_counts(m: HashMap<i64, i64>) -> Vec<(i64, i64)> {
-    let mut v: Vec<(i64, i64)> = m.into_iter().collect();
-    v.sort_by_key(|x| x.0);
-    v
-}
-
-/// Builds the whole folder tree from a single sequential pass over `machines`
-/// (one table scan + Rust-side aggregation instead of ~25 SQL GROUP BY queries).
-fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
-    let c = match st.db.conn() {
-        Ok(c) => c,
-        Err(_) => return json!({ "folders": [] }),
-    };
-    let mut total = 0i64;
-    let mut available = 0i64;
-    let mut mtype_c: HashMap<i64, i64> = HashMap::new();
-    let mut drv_c: HashMap<i64, i64> = HashMap::new();
-    let (mut n_bios, mut n_chd, mut n_sw, mut n_ss, mut n_mech, mut n_sample, mut n_dev) =
-        (0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
-    let (mut n_orig, mut n_clone) = (0i64, 0i64);
-    let mut mfr_c: HashMap<String, i64> = HashMap::new();
-    let mut src_c: HashMap<String, i64> = HashMap::new();
-    let mut year_c: HashMap<String, i64> = HashMap::new();
-    let mut pl_c: HashMap<i64, i64> = HashMap::new();
-    let mut disp_c: HashMap<String, i64> = HashMap::new();
-    let mut rot_c: HashMap<i64, i64> = HashMap::new();
-    let mut res_c: HashMap<String, i64> = HashMap::new();
-    let mut refr_c: HashMap<i64, i64> = HashMap::new();
-    let mut ch_c: HashMap<i64, i64> = HashMap::new();
-    let mut ctrl_c: HashMap<String, i64> = HashMap::new();
-    let mut cpu_c: HashMap<String, i64> = HashMap::new();
-    let sql = "SELECT mtype,drv_status,isbios,has_chd,has_sw,savestate,ismechanical,has_sample,isdevice,cloneof,\
-               manufacturer,sourcefile,year,players,disp_type,disp_rotate,disp_w,disp_h,refresh,channels,ctrl,cpus,available \
-               FROM machines";
-    if let Ok(mut stmt) = c.prepare(sql) {
-        if let Ok(mut rows) = stmt.query([]) {
-            loop {
-                let r = match rows.next() {
-                    Ok(Some(r)) => r,
-                    _ => break,
-                };
-                total += 1;
-                let gi = |i: usize| -> i64 { r.get::<_, i64>(i).unwrap_or(0) };
-                let gs = |i: usize| -> String { r.get::<_, String>(i).unwrap_or_default() };
-                *mtype_c.entry(gi(0)).or_insert(0) += 1;
-                *drv_c.entry(gi(1)).or_insert(0) += 1;
-                if gi(2) != 0 {
-                    n_bios += 1;
-                }
-                if gi(3) != 0 {
-                    n_chd += 1;
-                }
-                if gi(4) != 0 {
-                    n_sw += 1;
-                }
-                if gi(5) >= 1 {
-                    n_ss += 1;
-                }
-                if gi(6) != 0 {
-                    n_mech += 1;
-                }
-                if gi(7) != 0 {
-                    n_sample += 1;
-                }
-                if gi(8) != 0 {
-                    n_dev += 1;
-                }
-                if gs(9).is_empty() {
-                    n_orig += 1;
-                } else {
-                    n_clone += 1;
-                }
-                let mfr = gs(10);
-                if !mfr.is_empty() {
-                    *mfr_c.entry(mfr).or_insert(0) += 1;
-                }
-                let src = gs(11);
-                if !src.is_empty() {
-                    let key = match src.find('/') {
-                        Some(i) => src[..i].to_string(),
-                        None => src,
-                    };
-                    *src_c.entry(key).or_insert(0) += 1;
-                }
-                let year = gs(12);
-                if !year.is_empty() {
-                    *year_c.entry(year).or_insert(0) += 1;
-                }
-                let pl = gi(13);
-                if pl > 0 {
-                    *pl_c.entry(pl).or_insert(0) += 1;
-                }
-                let dt = gs(14);
-                if !dt.is_empty() {
-                    *disp_c.entry(dt).or_insert(0) += 1;
-                }
-                let rot = gi(15);
-                if rot > 0 {
-                    *rot_c.entry(rot).or_insert(0) += 1;
-                }
-                let (dw, dh) = (gi(16), gi(17));
-                if dw > 0 {
-                    *res_c.entry(format!("{}x{}", dw, dh)).or_insert(0) += 1;
-                }
-                let rf: f64 = r.get::<_, f64>(18).unwrap_or(0.0);
-                if rf > 0.0 {
-                    let k = (rf + 0.5).floor() as i64;
-                    if k > 0 {
-                        *refr_c.entry(k).or_insert(0) += 1;
-                    }
-                }
-                let ch = gi(19);
-                if ch > 0 {
-                    *ch_c.entry(ch).or_insert(0) += 1;
-                }
-                for t in gs(20).split(',').filter(|s| !s.is_empty()) {
-                    *ctrl_c.entry(t.to_string()).or_insert(0) += 1;
-                }
-                for t in gs(21).split(';').filter(|s| !s.is_empty()) {
-                    *cpu_c.entry(t.to_string()).or_insert(0) += 1;
-                }
-                if gi(22) != 0 {
-                    available += 1;
-                }
-            }
-        }
-    }
-    let unavailable = total - available;
-    let fav: i64 = c
-        .query_row("SELECT COUNT(*) FROM machines WHERE name IN (SELECT name FROM favorites)", [], |r| r.get(0))
-        .unwrap_or(0);
-
-    let mut top: Vec<Value> = Vec::new();
-    top.push(node("all", "全部游戏", "All games", total));
-    top.push(node("favorite", "收藏夹", "Favorites", fav));
-    top.push(node("available", "可运行 (ROM 完整)", "Available", available));
-    top.push(node("unavailable", "缺少 ROM", "Unavailable", unavailable));
-
-    let type_kids: Vec<Value> = num_counts(mtype_c)
-        .into_iter()
-        .map(|(mt, cnt)| {
-            let (zh, en) = match mt {
-                0 => ("街机", "Arcade"),
-                1 => ("家用机", "Console"),
-                2 => ("电脑/系统", "System"),
-                _ => ("设备", "Device"),
-            };
-            node(&format!("type:{}", mt), zh, en, cnt)
-        })
-        .collect();
-    top.push(node_kids("group:type", "机台类型", "Machine Type", type_kids));
-
-    let dump_kids: Vec<Value> = num_counts(drv_c)
-        .into_iter()
-        .map(|(ds, cnt)| {
-            let (zh, en) = match ds {
-                0 => ("完全可玩 (Good)", "Good"),
-                1 => ("不完全 (Imperfect)", "Imperfect"),
-                _ => ("初步模拟 (Preliminary)", "Preliminary"),
-            };
-            node(&format!("dump:{}", ds), zh, en, cnt)
-        })
-        .collect();
-    top.push(node_kids("group:dump", "模拟状态", "Driver Status", dump_kids));
-
-    let mut flags_kids = vec![
-        node("bios", "BIOS", "BIOS", n_bios),
-        node("chd", "含 CHD 硬盘", "Has CHD", n_chd),
-        node("software", "软件列表", "Software list", n_sw),
-        node("savestate", "支持存档", "Save state", n_ss),
-        node("mechanical", "机械机台", "Mechanical", n_mech),
-        node("sample", "含采样音效", "Samples", n_sample),
-        node("device", "设备", "Devices", n_dev),
-    ];
-    flags_kids.sort_by(|a, b| b["count"].as_i64().unwrap_or(0).cmp(&a["count"].as_i64().unwrap_or(0)));
-    top.push(node_kids("group:flags", "特性", "Features", flags_kids));
-
-    let clone_kids = vec![
-        node("clone:original", "原版", "Original", n_orig),
-        node("clone:clone", "克隆版", "Clone", n_clone),
-    ];
-    top.push(node_kids("group:clone", "原版 / 克隆", "Original / Clone", clone_kids));
-
-    let mfr_kids: Vec<Value> = top_counts(mfr_c, 400)
-        .iter()
-        .map(|(m, cnt)| node(&format!("manufacturer:{}", m), m, m, *cnt))
-        .collect();
-    top.push(node_kids("group:manufacturer", "厂商", "Manufacturer", mfr_kids));
-
-    let src_kids: Vec<Value> = top_counts(src_c, 200)
-        .iter()
-        .map(|(m, cnt)| node(&format!("source:{}", m), m, m, *cnt))
-        .collect();
-    top.push(node_kids("group:source", "驱动来源", "Source", src_kids));
-
-    let mut years: Vec<(String, i64)> = year_c.into_iter().collect();
-    years.sort_by(|a, b| a.0.cmp(&b.0));
-    let year_kids: Vec<Value> = years.iter().map(|(y, cnt)| node(&format!("year:{}", y), y, y, *cnt)).collect();
-    top.push(node_kids("group:year", "年份", "Year", year_kids));
-
-    let pl_kids: Vec<Value> = num_counts(pl_c)
-        .iter()
-        .filter(|(p, _)| *p > 0)
-        .map(|(p, cnt)| node(&format!("player:{}", p), &format!("{} 人", p), &format!("{} player(s)", p), *cnt))
-        .collect();
-    top.push(node_kids("group:player", "玩家人数", "Players", pl_kids));
-
-    let mut disp_kids = Vec::new();
-    for (t, cnt) in top_counts(disp_c, usize::MAX) {
-        disp_kids.push(node(&format!("display:{}", t), &t, &t, cnt));
-    }
-    for (r, cnt) in num_counts(rot_c) {
-        disp_kids.push(node(&format!("rotate:{}", r), &format!("旋转 {}", r), &format!("Rotate {}", r), cnt));
-    }
-    top.push(node_kids("group:display", "显示类型", "Display", disp_kids));
-
-    let res_kids: Vec<Value> = top_counts(res_c, 80)
-        .iter()
-        .map(|(r, cnt)| node(&format!("res:{}", r), r, r, *cnt))
-        .collect();
-    top.push(node_kids("group:resolution", "分辨率", "Resolution", res_kids));
-
-    let refr_kids: Vec<Value> = num_counts(refr_c)
-        .iter()
-        .filter(|(r, _)| *r > 0)
-        .map(|(r, cnt)| node(&format!("refresh:{}", r), &format!("{} Hz", r), &format!("{} Hz", r), *cnt))
-        .collect();
-    top.push(node_kids("group:refresh", "刷新率", "Refresh rate", refr_kids));
-
-    let ch_kids: Vec<Value> = num_counts(ch_c)
-        .iter()
-        .map(|(n, cnt)| node(&format!("channel:{}", n), &format!("{} 声道", n), &format!("{} ch", n), *cnt))
-        .collect();
-    top.push(node_kids("group:channel", "声道数", "Channels", ch_kids));
-
-    let ctrl_kids: Vec<Value> = top_counts(ctrl_c, 60)
-        .iter()
-        .map(|(t, cnt)| node(&format!("ctrl:{}", t), t, t, *cnt))
-        .collect();
-    top.push(node_kids("group:ctrl", "控制器", "Controller", ctrl_kids));
-
-    let cpu_kids: Vec<Value> = top_counts(cpu_c, 60)
-        .iter()
-        .map(|(t, cnt)| node(&format!("cpu:{}", t), t, t, *cnt))
-        .collect();
-    top.push(node_kids("group:cpu", "CPU", "CPU", cpu_kids));
-
-    // custom folders
-    let customs = list_custom_folders(&mame_dir);
-    if !customs.is_empty() {
-        let mut kids = Vec::new();
-        for (stem, names) in customs {
-            let mut cnt = 0i64;
-            for n in names.iter().take(2000) {
-                if c.query_row("SELECT 1 FROM machines WHERE name=?1", rusqlite::params![n], |_| Ok(())).is_ok() {
-                    cnt += 1;
-                }
-            }
-            kids.push(node(&format!("custom:{}", stem), &stem, &stem, cnt));
-        }
-        top.push(node_kids("group:custom", "自定义文件夹", "Custom folders", kids));
-    }
-
-    json!({ "folders": top, "total": total, "favorites": st.db.favorites() })
 }
 
 #[derive(Deserialize)]
@@ -874,12 +576,18 @@ async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams
     // Search / filters / every folder except the plain library ones follow the list (same WHERE
     // as /api/games); the plain hero mode keeps the curated playable-machine pick.
     let plain = q.names.is_none() && matches!(folder.as_str(), "all" | "available" | "favorite");
-    let name = if plain && text.trim().is_empty() && !has_filters {
-        st.db.random_machine(&folder)
-    } else {
-        st.db.random_machine_in(&q)
-    };
-    let score = name.as_deref().map(|n| st.db.rating(n)).unwrap_or(0);
+    let st_db = st.clone();
+    let (name, score) = tokio::task::spawn_blocking(move || {
+        let name = if plain && text.trim().is_empty() && !has_filters {
+            st_db.db.random_machine(&folder)
+        } else {
+            st_db.db.random_machine_in(&q)
+        };
+        let score = name.as_deref().map(|n| st_db.db.rating(n)).unwrap_or(0);
+        (name, score)
+    })
+    .await
+    .unwrap_or((None, 0));
     Json(json!({ "name": name, "score": score }))
 }
 
@@ -900,7 +608,7 @@ async fn api_random_rate(State(st): State<Arc<AppState>>, Json(b): Json<RateBody
 
 async fn api_ips_list(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Json<Value> {
     let mame_dir = st.cfg.read().unwrap().dir();
-    let list = run::list_ips(&mame_dir, &name);
+    let list = ips::list_ips(&mame_dir, &name);
     Json(json!({ "patches": list }))
 }
 
@@ -909,35 +617,46 @@ struct IpsApplyBody {
     name: String,
 }
 
+/// Apply the IPS patches of a machine: unzips the needed ROMs, patches them and writes the
+/// `ipscache/roms/<machine>.zip` overlay. All of that is blocking I/O, so it runs on the blocking
+/// pool instead of a tokio worker.
 async fn api_ips_apply(State(st): State<Arc<AppState>>, Json(b): Json<IpsApplyBody>) -> Response {
     let cfg = st.cfg.read().unwrap().clone();
-    let mame_dir = cfg.dir();
-    let ini = MameIni::load(&mame_dir.join("mame.ini"));
-    let rom_dirs = crate::audit::rom_dirs_from_ini(&ini, &mame_dir);
-    let detail = match st.db.machine_detail(&b.name) {
-        Ok(Some(v)) => v,
-        _ => return err_json(StatusCode::NOT_FOUND, "machine not found"),
-    };
-    let roms: Vec<(String, u32, String, String)> = detail["roms"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|r| {
-                    (
-                        r["name"].as_str().unwrap_or("").to_string(),
-                        u32::from_str_radix(r["crc"].as_str().unwrap_or("0"), 16).unwrap_or(0),
-                        r["merge"].as_str().unwrap_or("").to_string(),
-                        r["region"].as_str().unwrap_or("").to_string(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let cloneof = detail["cloneof"].as_str().unwrap_or("").to_string();
-    let romof = detail["romof"].as_str().unwrap_or("").to_string();
-    match run::apply_ips(&mame_dir, &b.name, &rom_dirs, &roms, &cloneof, &romof) {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => err_json(StatusCode::BAD_REQUEST, e),
+    let st_db = st.clone();
+    let name = b.name.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+        let mame_dir = cfg.dir();
+        let ini = MameIni::load(&mame_dir.join("mame.ini"));
+        let rom_dirs = crate::audit::rom_dirs_from_ini(&ini, &mame_dir);
+        let detail = match st_db.db.machine_detail(&name) {
+            Ok(Some(v)) => v,
+            _ => return Err((StatusCode::NOT_FOUND, "machine not found".to_string())),
+        };
+        let roms: Vec<(String, u32, String, String)> = detail["roms"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|r| {
+                        (
+                            r["name"].as_str().unwrap_or("").to_string(),
+                            u32::from_str_radix(r["crc"].as_str().unwrap_or("0"), 16).unwrap_or(0),
+                            r["merge"].as_str().unwrap_or("").to_string(),
+                            r["region"].as_str().unwrap_or("").to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cloneof = detail["cloneof"].as_str().unwrap_or("").to_string();
+        let romof = detail["romof"].as_str().unwrap_or("").to_string();
+        ips::apply_ips(&mame_dir, &name, &rom_dirs, &roms, &cloneof, &romof)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((code, e))) => err_json(code, e),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
