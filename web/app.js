@@ -1190,7 +1190,7 @@ async function openSettings(tab = 'general') {
         <div class="about-rows">
           <div class="about-row"><span>版本</span><span class="about-ver"><b class="mono">v${esc(ver)}</b><button type="button" class="upd-badge" id="about-upd" title="检查更新 / 立即更新">检测中…</button></span></div>
           <div class="about-row"><span>作者</span><b>PeerLessSoul</b></div>
-          <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs" target="_blank" rel="noopener">https://github.com/CNKM/mxui-rs</a></div>
+          <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs">https://github.com/CNKM/mxui-rs</a></div>
         </div>
         <div class="about-tip">只是 MAME 的 GUI 外壳：需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。</div>
       </div>`;
@@ -1397,6 +1397,14 @@ document.addEventListener('contextmenu', (e) => {
   const t = e.target;
   if (t && t.closest && t.closest('input, textarea, [contenteditable="true"]')) return;
   e.preventDefault();
+});
+
+// WebView2 cannot open new windows, so any external http(s) link goes to the system browser
+document.addEventListener('click', (e) => {
+  const a = e.target && e.target.closest ? e.target.closest('a[href^="http://"], a[href^="https://"]') : null;
+  if (!a) return;
+  e.preventDefault();
+  fetch('/api/open-url?u=' + encodeURIComponent(a.href)).catch(() => {});
 });
 
 /* ---------------- top bar events ---------------- */
