@@ -12,15 +12,66 @@ fn node(id: &str, zh: &str, en: &str, count: i64) -> Value {
     json!({ "id": id, "zh": zh, "en": en, "count": count })
 }
 
-fn node_kids(id: &str, zh: &str, en: &str, kids: Vec<Value>) -> Value {
-    let count: i64 = kids.iter().filter_map(|k| k.get("count").and_then(|c| c.as_i64())).sum();
-    json!({ "id": id, "zh": zh, "en": en, "count": count, "children": kids })
-}
-
 /// Group node whose count is the number of distinct machines in the group (not the sum of the
 /// children, which double-counts a machine that appears under several children).
 fn node_kids_count(id: &str, zh: &str, en: &str, kids: Vec<Value>, count: i64) -> Value {
     json!({ "id": id, "zh": zh, "en": en, "count": count, "children": kids })
+}
+
+/// One rail group row: the stable key (folder id `group:<key>`), its labels, and the SQL
+/// predicate selecting every machine of the group (the union of its children). `None` means
+/// the children already partition the whole library, i.e. the group is "all machines".
+/// The same definition drives the rail (id, labels, count) and the list filter
+/// (`build_where`), so a group can never be listed with one meaning and filtered with another.
+pub struct GroupDef {
+    pub key: &'static str,
+    pub zh: &'static str,
+    pub en: &'static str,
+    pub pred: Option<&'static str>,
+}
+
+pub const GROUPS: &[GroupDef] = &[
+    GroupDef { key: "type", zh: "机台类型", en: "Machine Type", pred: None },
+    GroupDef { key: "dump", zh: "模拟状态", en: "Driver Status", pred: None },
+    GroupDef {
+        key: "flags",
+        zh: "特性",
+        en: "Features",
+        pred: Some("(isbios<>0 OR has_chd<>0 OR has_sw<>0 OR savestate>=1 OR ismechanical<>0 OR has_sample<>0 OR isdevice<>0)"),
+    },
+    GroupDef { key: "clone", zh: "原版 / 克隆", en: "Original / Clone", pred: None },
+    GroupDef { key: "manufacturer", zh: "厂商", en: "Manufacturer", pred: Some("manufacturer <> ''") },
+    GroupDef { key: "source", zh: "驱动来源", en: "Source", pred: Some("sourcefile <> ''") },
+    GroupDef { key: "year", zh: "年份", en: "Year", pred: Some("year <> ''") },
+    GroupDef { key: "player", zh: "玩家人数", en: "Players", pred: Some("players > 0") },
+    GroupDef { key: "display", zh: "显示类型", en: "Display", pred: Some("(disp_type <> '' OR disp_rotate > 0)") },
+    GroupDef { key: "resolution", zh: "分辨率", en: "Resolution", pred: Some("disp_w > 0") },
+    GroupDef { key: "refresh", zh: "刷新率", en: "Refresh rate", pred: Some("refresh >= 0.5") },
+    GroupDef { key: "channel", zh: "声道数", en: "Channels", pred: Some("channels > 0") },
+    GroupDef { key: "ctrl", zh: "控制器", en: "Controller", pred: Some("ctrl <> ''") },
+    GroupDef { key: "cpu", zh: "CPU", en: "CPU", pred: Some("cpus <> ''") },
+];
+
+/// Resolve a `group:<key>` folder id to its definition.
+pub fn group_def(id: &str) -> Option<&'static GroupDef> {
+    let key = id.strip_prefix("group:")?;
+    GROUPS.iter().find(|g| g.key == key)
+}
+
+/// Build a group node: id and labels come from the definition, the count is computed with the
+/// very same predicate the list filter uses, so it always equals the list total.
+fn group_node(key: &str, kids: Vec<Value>, c: &rusqlite::Connection, total: i64) -> Value {
+    let g = match GROUPS.iter().find(|g| g.key == key) {
+        Some(g) => g,
+        None => return node(&format!("group:{}", key), key, key, 0),
+    };
+    let count = match g.pred {
+        Some(p) => c
+            .query_row(&format!("SELECT COUNT(*) FROM machines WHERE {}", p), [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0),
+        None => total,
+    };
+    node_kids_count(&format!("group:{}", g.key), g.zh, g.en, kids, count)
 }
 
 fn top_counts(m: HashMap<String, i64>, limit: usize) -> Vec<(String, i64)> {
@@ -88,11 +139,6 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
     let mut drv_c: HashMap<i64, i64> = HashMap::new();
     let (mut n_bios, mut n_chd, mut n_sw, mut n_ss, mut n_mech, mut n_sample, mut n_dev) =
         (0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
-    // distinct-machine counts of the groups whose children can overlap (one machine may have
-    // several features / controllers / CPUs, and a display type plus a rotation)
-    let (mut n_any_flag, mut n_any_disp, mut n_any_ctrl, mut n_any_cpu) = (0i64, 0i64, 0i64, 0i64);
-    // distinct counts of the groups whose child list is truncated (top N) on the rail
-    let (mut n_any_mfr, mut n_any_src, mut n_any_res) = (0i64, 0i64, 0i64);
     let (mut n_orig, mut n_clone) = (0i64, 0i64);
     let mut mfr_c: HashMap<String, i64> = HashMap::new();
     let mut src_c: HashMap<String, i64> = HashMap::new();
@@ -141,9 +187,6 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 if gi(8) != 0 {
                     n_dev += 1;
                 }
-                if gi(2) != 0 || gi(3) != 0 || gi(4) != 0 || gi(5) >= 1 || gi(6) != 0 || gi(7) != 0 || gi(8) != 0 {
-                    n_any_flag += 1;
-                }
                 if gs(9).is_empty() {
                     n_orig += 1;
                 } else {
@@ -151,12 +194,10 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 }
                 let mfr = gs(10);
                 if !mfr.is_empty() {
-                    n_any_mfr += 1;
                     *mfr_c.entry(mfr).or_insert(0) += 1;
                 }
                 let src = gs(11);
                 if !src.is_empty() {
-                    n_any_src += 1;
                     let key = match src.find('/') {
                         Some(i) => src[..i].to_string(),
                         None => src,
@@ -179,12 +220,8 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 if rot > 0 {
                     *rot_c.entry(rot).or_insert(0) += 1;
                 }
-                if !dt.is_empty() || rot > 0 {
-                    n_any_disp += 1;
-                }
                 let (dw, dh) = (gi(16), gi(17));
                 if dw > 0 {
-                    n_any_res += 1;
                     *res_c.entry(format!("{}x{}", dw, dh)).or_insert(0) += 1;
                 }
                 let rf: f64 = r.get::<_, f64>(18).unwrap_or(0.0);
@@ -197,12 +234,6 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 let ch = gi(19);
                 if ch > 0 {
                     *ch_c.entry(ch).or_insert(0) += 1;
-                }
-                if gs(20).split(',').any(|s| !s.is_empty()) {
-                    n_any_ctrl += 1;
-                }
-                if gs(21).split(';').any(|s| !s.is_empty()) {
-                    n_any_cpu += 1;
                 }
                 for t in gs(20).split(',').filter(|s| !s.is_empty()) {
                     *ctrl_c.entry(t.to_string()).or_insert(0) += 1;
@@ -239,7 +270,7 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
             node(&format!("type:{}", mt), zh, en, cnt)
         })
         .collect();
-    top.push(node_kids("group:type", "机台类型", "Machine Type", type_kids));
+    top.push(group_node("type", type_kids, &c, total));
 
     let dump_kids: Vec<Value> = num_counts(drv_c)
         .into_iter()
@@ -252,7 +283,7 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
             node(&format!("dump:{}", ds), zh, en, cnt)
         })
         .collect();
-    top.push(node_kids("group:dump", "模拟状态", "Driver Status", dump_kids));
+    top.push(group_node("dump", dump_kids, &c, total));
 
     let mut flags_kids = vec![
         node("bios", "BIOS", "BIOS", n_bios),
@@ -264,37 +295,37 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
         node("device", "设备", "Devices", n_dev),
     ];
     flags_kids.sort_by(|a, b| b["count"].as_i64().unwrap_or(0).cmp(&a["count"].as_i64().unwrap_or(0)));
-    top.push(node_kids_count("group:flags", "特性", "Features", flags_kids, n_any_flag));
+    top.push(group_node("flags", flags_kids, &c, total));
 
     let clone_kids = vec![
         node("clone:original", "原版", "Original", n_orig),
         node("clone:clone", "克隆版", "Clone", n_clone),
     ];
-    top.push(node_kids("group:clone", "原版 / 克隆", "Original / Clone", clone_kids));
+    top.push(group_node("clone", clone_kids, &c, total));
 
     let mfr_kids: Vec<Value> = top_counts(mfr_c, 400)
         .iter()
         .map(|(m, cnt)| node(&format!("manufacturer:{}", m), m, m, *cnt))
         .collect();
-    top.push(node_kids_count("group:manufacturer", "厂商", "Manufacturer", mfr_kids, n_any_mfr));
+    top.push(group_node("manufacturer", mfr_kids, &c, total));
 
     let src_kids: Vec<Value> = top_counts(src_c, 200)
         .iter()
         .map(|(m, cnt)| node(&format!("source:{}", m), m, m, *cnt))
         .collect();
-    top.push(node_kids_count("group:source", "驱动来源", "Source", src_kids, n_any_src));
+    top.push(group_node("source", src_kids, &c, total));
 
     let mut years: Vec<(String, i64)> = year_c.into_iter().collect();
     years.sort_by(|a, b| a.0.cmp(&b.0));
     let year_kids: Vec<Value> = years.iter().map(|(y, cnt)| node(&format!("year:{}", y), y, y, *cnt)).collect();
-    top.push(node_kids("group:year", "年份", "Year", year_kids));
+    top.push(group_node("year", year_kids, &c, total));
 
     let pl_kids: Vec<Value> = num_counts(pl_c)
         .iter()
         .filter(|(p, _)| *p > 0)
         .map(|(p, cnt)| node(&format!("player:{}", p), &format!("{} 人", p), &format!("{} player(s)", p), *cnt))
         .collect();
-    top.push(node_kids("group:player", "玩家人数", "Players", pl_kids));
+    top.push(group_node("player", pl_kids, &c, total));
 
     let mut disp_kids = Vec::new();
     for (t, cnt) in top_counts(disp_c, usize::MAX) {
@@ -303,38 +334,38 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
     for (r, cnt) in num_counts(rot_c) {
         disp_kids.push(node(&format!("rotate:{}", r), &format!("旋转 {}", r), &format!("Rotate {}", r), cnt));
     }
-    top.push(node_kids_count("group:display", "显示类型", "Display", disp_kids, n_any_disp));
+    top.push(group_node("display", disp_kids, &c, total));
 
     let res_kids: Vec<Value> = top_counts(res_c, 80)
         .iter()
         .map(|(r, cnt)| node(&format!("res:{}", r), r, r, *cnt))
         .collect();
-    top.push(node_kids_count("group:resolution", "分辨率", "Resolution", res_kids, n_any_res));
+    top.push(group_node("resolution", res_kids, &c, total));
 
     let refr_kids: Vec<Value> = num_counts(refr_c)
         .iter()
         .filter(|(r, _)| *r > 0)
         .map(|(r, cnt)| node(&format!("refresh:{}", r), &format!("{} Hz", r), &format!("{} Hz", r), *cnt))
         .collect();
-    top.push(node_kids("group:refresh", "刷新率", "Refresh rate", refr_kids));
+    top.push(group_node("refresh", refr_kids, &c, total));
 
     let ch_kids: Vec<Value> = num_counts(ch_c)
         .iter()
         .map(|(n, cnt)| node(&format!("channel:{}", n), &format!("{} 声道", n), &format!("{} ch", n), *cnt))
         .collect();
-    top.push(node_kids("group:channel", "声道数", "Channels", ch_kids));
+    top.push(group_node("channel", ch_kids, &c, total));
 
     let ctrl_kids: Vec<Value> = top_counts(ctrl_c, 60)
         .iter()
         .map(|(t, cnt)| node(&format!("ctrl:{}", t), t, t, *cnt))
         .collect();
-    top.push(node_kids_count("group:ctrl", "控制器", "Controller", ctrl_kids, n_any_ctrl));
+    top.push(group_node("ctrl", ctrl_kids, &c, total));
 
     let cpu_kids: Vec<Value> = top_counts(cpu_c, 60)
         .iter()
         .map(|(t, cnt)| node(&format!("cpu:{}", t), t, t, *cnt))
         .collect();
-    top.push(node_kids_count("group:cpu", "CPU", "CPU", cpu_kids, n_any_cpu));
+    top.push(group_node("cpu", cpu_kids, &c, total));
 
     // custom folders: count the names against one in-memory name set (a single scan) instead of
     // running one lookup query per name (hundreds of folders x up to 2000 names)
@@ -351,12 +382,36 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
             }
         }
         let mut kids = Vec::new();
-        for (stem, names) in customs {
-            let cnt = names.iter().take(2000).filter(|n| all_names.contains(n.as_str())).count() as i64;
-            kids.push(node(&format!("custom:{}", stem), &stem, &stem, cnt));
+        let mut union: HashSet<&str> = HashSet::new();
+        for (stem, names) in &customs {
+            let listed: Vec<&str> = names.iter().take(2000).map(|s| s.as_str()).filter(|n| all_names.contains(*n)).collect();
+            union.extend(listed.iter().copied());
+            kids.push(node(&format!("custom:{}", stem), stem, stem, listed.len() as i64));
         }
-        top.push(node_kids("group:custom", "自定义文件夹", "Custom folders", kids));
+        // the group count is the union of every folder's names (a name may sit in several folders)
+        top.push(node_kids_count("group:custom", "自定义文件夹", "Custom folders", kids, union.len() as i64));
     }
 
     json!({ "folders": top, "total": total, "favorites": st.db.favorites() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every group row on the rail must be resolvable from its folder id and carry both labels;
+    /// this is the single definition the rail and the list filter share.
+    #[test]
+    fn group_defs_are_consistent() {
+        let mut keys = std::collections::HashSet::new();
+        for g in GROUPS {
+            assert!(keys.insert(g.key), "duplicate group key: {}", g.key);
+            assert!(!g.zh.is_empty() && !g.en.is_empty(), "group {} needs both labels", g.key);
+            let id = format!("group:{}", g.key);
+            let found = group_def(&id).expect("group id resolves");
+            assert_eq!(found.key, g.key);
+        }
+        assert!(group_def("group:nope").is_none());
+        assert!(group_def("all").is_none());
+    }
 }

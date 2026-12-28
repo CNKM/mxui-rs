@@ -249,6 +249,16 @@ function applyRailState(collapsed) {
     rb.title = collapsed ? '展开左侧栏' : '收起左侧栏';
     rb.setAttribute('aria-pressed', String(!collapsed));
   }
+  renderCurFolder(); // the chip's hint depends on whether the rail is visible
+}
+// when the rail opens, open the group that holds the selected child so the active row is visible
+function revealActiveFolder() {
+  if (S.folder && S.folder !== 'all') {
+    for (const f of S.folders) {
+      if (f.children && f.children.some((c) => c.id === S.folder)) { S.folderOpen.add(f.id); break; }
+    }
+  }
+  renderRail();
 }
 // write one small change into the saved config without clobbering the other fields: read the
 // current file back first, merge, save (the backend serializes all config writes)
@@ -265,6 +275,7 @@ async function toggleRail() {
   if (!lay) return;
   const collapsed = !lay.classList.contains('rail-collapsed');
   applyRailState(collapsed);
+  if (!collapsed) revealActiveFolder();
   if (S.cfg) S.cfg.rail_collapsed = collapsed;
   requestAnimationFrame(() => doRenderVisible());
   try {
@@ -397,9 +408,12 @@ function renderCurFolder() {
   const text = path.join(' · ');
   el.innerHTML = `<span class="cf-k">分类</span><span class="cf-v">${esc(text)}</span>`;
   el.classList.toggle('is-all', S.folder === 'all');
-  el.title = S.folder === 'all'
-    ? '当前分类：全部游戏（点击展开左侧栏选择分类）'
-    : `当前分类：${text}（列表和搜索只在这个分类内进行；点击回到全部游戏）`;
+  const collapsed = $('#layout').classList.contains('rail-collapsed');
+  el.title = collapsed
+    ? `当前分类：${text}（点击展开左侧分类列表）`
+    : S.folder === 'all'
+      ? '当前分类：全部游戏'
+      : `当前分类：${text}（列表和搜索只在这个分类内进行；点击回到全部游戏）`;
 }
 
 /* ---------------- filters chips ---------------- */
@@ -1489,8 +1503,10 @@ $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
 }));
 $('#btn-rail').addEventListener('click', toggleRail);
 $('#cur-folder').addEventListener('click', () => {
+  // the chip is the shortcut back to the category list: when the rail is hidden it pops it out
+  // (keeping the current category); when the rail is already visible it resets to 全部游戏
+  if ($('#layout').classList.contains('rail-collapsed')) { toggleRail(); return; }
   if (S.folder !== 'all') setFolder('all');
-  else if ($('#layout').classList.contains('rail-collapsed')) toggleRail();
 });
 // fields where "larger / newer first" is the natural order; everything else sorts A→Z
 const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 'refresh']);

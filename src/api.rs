@@ -141,12 +141,22 @@ struct GamesParams {
 }
 
 /// Resolve a folder id for queries: `custom:<name>` becomes folder "all" plus the explicit
-/// name list from `folders/<name>.ini`; every other id is passed through unchanged.
+/// name list from `folders/<name>.ini`; `group:custom` is the union of every custom folder;
+/// every other id is passed through unchanged.
 fn resolve_folder(st: &Arc<AppState>, folder: &str) -> (String, Option<Vec<String>>) {
     if let Some(cf) = folder.strip_prefix("custom:") {
         let mame_dir = st.cfg.read().unwrap().dir();
         let path = mame_dir.join("folders").join(format!("{}.ini", cf));
         ("all".to_string(), Some(read_folder_file(&path)))
+    } else if folder == "group:custom" {
+        let mame_dir = st.cfg.read().unwrap().dir();
+        let mut names: Vec<String> = Vec::new();
+        for (_, list) in crate::db::list_custom_folders(&mame_dir) {
+            names.extend(list.into_iter().take(2000));
+        }
+        names.sort();
+        names.dedup();
+        ("all".to_string(), Some(names))
     } else {
         (folder.to_string(), None)
     }

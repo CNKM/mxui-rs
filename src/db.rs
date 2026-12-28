@@ -1123,25 +1123,10 @@ fn build_where(q: &GamesQuery) -> (Vec<String>, Vec<String>) {
             } else {
                 where_sql.push("cloneof <> ''".into());
             }
-        } else if let Some(rest) = folder.strip_prefix("group:") {
-            // a group row picked on the rail: every machine that appears under any of its children
-            match rest {
-                // every machine has a type / driver status / clone state
-                "type" | "dump" | "clone" => {}
-                "flags" => where_sql.push(
-                    "(isbios<>0 OR has_chd<>0 OR has_sw<>0 OR savestate>=1 OR ismechanical<>0 OR has_sample<>0 OR isdevice<>0)".into(),
-                ),
-                "manufacturer" => where_sql.push("manufacturer <> ''".into()),
-                "source" => where_sql.push("sourcefile <> ''".into()),
-                "year" => where_sql.push("year <> ''".into()),
-                "player" => where_sql.push("players > 0".into()),
-                "display" => where_sql.push("(disp_type <> '' OR disp_rotate > 0)".into()),
-                "resolution" => where_sql.push("disp_w > 0".into()),
-                "refresh" => where_sql.push("refresh >= 0.5".into()),
-                "channel" => where_sql.push("channels > 0".into()),
-                "ctrl" => where_sql.push("ctrl <> ''".into()),
-                "cpu" => where_sql.push("cpus <> ''".into()),
-                _ => {}
+        } else if let Some(g) = crate::folders::group_def(folder) {
+            // a group row picked on the rail: the predicate defined next to the group itself
+            if let Some(pred) = g.pred {
+                where_sql.push(pred.to_string());
             }
         } else {
             match folder {
