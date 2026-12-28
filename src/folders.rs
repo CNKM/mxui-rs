@@ -17,6 +17,12 @@ fn node_kids(id: &str, zh: &str, en: &str, kids: Vec<Value>) -> Value {
     json!({ "id": id, "zh": zh, "en": en, "count": count, "children": kids })
 }
 
+/// Group node whose count is the number of distinct machines in the group (not the sum of the
+/// children, which double-counts a machine that appears under several children).
+fn node_kids_count(id: &str, zh: &str, en: &str, kids: Vec<Value>, count: i64) -> Value {
+    json!({ "id": id, "zh": zh, "en": en, "count": count, "children": kids })
+}
+
 fn top_counts(m: HashMap<String, i64>, limit: usize) -> Vec<(String, i64)> {
     let mut v: Vec<(String, i64)> = m.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -82,6 +88,11 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
     let mut drv_c: HashMap<i64, i64> = HashMap::new();
     let (mut n_bios, mut n_chd, mut n_sw, mut n_ss, mut n_mech, mut n_sample, mut n_dev) =
         (0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+    // distinct-machine counts of the groups whose children can overlap (one machine may have
+    // several features / controllers / CPUs, and a display type plus a rotation)
+    let (mut n_any_flag, mut n_any_disp, mut n_any_ctrl, mut n_any_cpu) = (0i64, 0i64, 0i64, 0i64);
+    // distinct counts of the groups whose child list is truncated (top N) on the rail
+    let (mut n_any_mfr, mut n_any_src, mut n_any_res) = (0i64, 0i64, 0i64);
     let (mut n_orig, mut n_clone) = (0i64, 0i64);
     let mut mfr_c: HashMap<String, i64> = HashMap::new();
     let mut src_c: HashMap<String, i64> = HashMap::new();
@@ -130,6 +141,9 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 if gi(8) != 0 {
                     n_dev += 1;
                 }
+                if gi(2) != 0 || gi(3) != 0 || gi(4) != 0 || gi(5) >= 1 || gi(6) != 0 || gi(7) != 0 || gi(8) != 0 {
+                    n_any_flag += 1;
+                }
                 if gs(9).is_empty() {
                     n_orig += 1;
                 } else {
@@ -137,10 +151,12 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 }
                 let mfr = gs(10);
                 if !mfr.is_empty() {
+                    n_any_mfr += 1;
                     *mfr_c.entry(mfr).or_insert(0) += 1;
                 }
                 let src = gs(11);
                 if !src.is_empty() {
+                    n_any_src += 1;
                     let key = match src.find('/') {
                         Some(i) => src[..i].to_string(),
                         None => src,
@@ -157,14 +173,18 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 }
                 let dt = gs(14);
                 if !dt.is_empty() {
-                    *disp_c.entry(dt).or_insert(0) += 1;
+                    *disp_c.entry(dt.clone()).or_insert(0) += 1;
                 }
                 let rot = gi(15);
                 if rot > 0 {
                     *rot_c.entry(rot).or_insert(0) += 1;
                 }
+                if !dt.is_empty() || rot > 0 {
+                    n_any_disp += 1;
+                }
                 let (dw, dh) = (gi(16), gi(17));
                 if dw > 0 {
+                    n_any_res += 1;
                     *res_c.entry(format!("{}x{}", dw, dh)).or_insert(0) += 1;
                 }
                 let rf: f64 = r.get::<_, f64>(18).unwrap_or(0.0);
@@ -177,6 +197,12 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 let ch = gi(19);
                 if ch > 0 {
                     *ch_c.entry(ch).or_insert(0) += 1;
+                }
+                if gs(20).split(',').any(|s| !s.is_empty()) {
+                    n_any_ctrl += 1;
+                }
+                if gs(21).split(';').any(|s| !s.is_empty()) {
+                    n_any_cpu += 1;
                 }
                 for t in gs(20).split(',').filter(|s| !s.is_empty()) {
                     *ctrl_c.entry(t.to_string()).or_insert(0) += 1;
@@ -238,7 +264,7 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
         node("device", "设备", "Devices", n_dev),
     ];
     flags_kids.sort_by(|a, b| b["count"].as_i64().unwrap_or(0).cmp(&a["count"].as_i64().unwrap_or(0)));
-    top.push(node_kids("group:flags", "特性", "Features", flags_kids));
+    top.push(node_kids_count("group:flags", "特性", "Features", flags_kids, n_any_flag));
 
     let clone_kids = vec![
         node("clone:original", "原版", "Original", n_orig),
@@ -250,13 +276,13 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
         .iter()
         .map(|(m, cnt)| node(&format!("manufacturer:{}", m), m, m, *cnt))
         .collect();
-    top.push(node_kids("group:manufacturer", "厂商", "Manufacturer", mfr_kids));
+    top.push(node_kids_count("group:manufacturer", "厂商", "Manufacturer", mfr_kids, n_any_mfr));
 
     let src_kids: Vec<Value> = top_counts(src_c, 200)
         .iter()
         .map(|(m, cnt)| node(&format!("source:{}", m), m, m, *cnt))
         .collect();
-    top.push(node_kids("group:source", "驱动来源", "Source", src_kids));
+    top.push(node_kids_count("group:source", "驱动来源", "Source", src_kids, n_any_src));
 
     let mut years: Vec<(String, i64)> = year_c.into_iter().collect();
     years.sort_by(|a, b| a.0.cmp(&b.0));
@@ -277,13 +303,13 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
     for (r, cnt) in num_counts(rot_c) {
         disp_kids.push(node(&format!("rotate:{}", r), &format!("旋转 {}", r), &format!("Rotate {}", r), cnt));
     }
-    top.push(node_kids("group:display", "显示类型", "Display", disp_kids));
+    top.push(node_kids_count("group:display", "显示类型", "Display", disp_kids, n_any_disp));
 
     let res_kids: Vec<Value> = top_counts(res_c, 80)
         .iter()
         .map(|(r, cnt)| node(&format!("res:{}", r), r, r, *cnt))
         .collect();
-    top.push(node_kids("group:resolution", "分辨率", "Resolution", res_kids));
+    top.push(node_kids_count("group:resolution", "分辨率", "Resolution", res_kids, n_any_res));
 
     let refr_kids: Vec<Value> = num_counts(refr_c)
         .iter()
@@ -302,13 +328,13 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
         .iter()
         .map(|(t, cnt)| node(&format!("ctrl:{}", t), t, t, *cnt))
         .collect();
-    top.push(node_kids("group:ctrl", "控制器", "Controller", ctrl_kids));
+    top.push(node_kids_count("group:ctrl", "控制器", "Controller", ctrl_kids, n_any_ctrl));
 
     let cpu_kids: Vec<Value> = top_counts(cpu_c, 60)
         .iter()
         .map(|(t, cnt)| node(&format!("cpu:{}", t), t, t, *cnt))
         .collect();
-    top.push(node_kids("group:cpu", "CPU", "CPU", cpu_kids));
+    top.push(node_kids_count("group:cpu", "CPU", "CPU", cpu_kids, n_any_cpu));
 
     // custom folders: count the names against one in-memory name set (a single scan) instead of
     // running one lookup query per name (hundreds of folders x up to 2000 names)

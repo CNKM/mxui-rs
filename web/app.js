@@ -311,7 +311,7 @@ function renderRail() {
       if (q && !f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)) && !(f.zh + f.en).toLowerCase().includes(q)) continue;
       const open = S.folderOpen.has(f.id) || (q && f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)));
       html += `<div class="rail-group ${open ? 'open' : ''}" data-gid="${esc(f.id)}">`;
-      html += `<button class="rail-item" data-toggle="${esc(f.id)}"><span class="ri-caret">${RAIL_CARET_SVG}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}" data-toggle="${esc(f.id)}"><span class="ri-caret">${RAIL_CARET_SVG}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
       html += `<div class="rail-kids">`;
       let kids = f.children;
       if (q) kids = kids.filter((c) => (c.zh + c.en + c.id).toLowerCase().includes(q));
@@ -344,7 +344,9 @@ $('#rail-tree').addEventListener('click', (e) => {
   if (t.dataset.toggle) {
     const id = t.dataset.toggle;
     if (S.folderOpen.has(id)) S.folderOpen.delete(id); else S.folderOpen.add(id);
-    renderRail();
+    // a group row is selectable too: the list (and the search) then covers every machine in
+    // the group, and the current-category chip shows the group name
+    if (S.folder !== id) setFolder(id); else renderRail();
     return;
   }
   if (t.dataset.more) { S.folderShowAll.add(t.dataset.more); renderRail(); return; }
