@@ -251,10 +251,12 @@ function applyRailState(collapsed) {
   }
   renderCurFolder(); // the chip's hint depends on whether the rail is visible
 }
-// when the rail opens, open the group that holds the selected child so the active row is visible
+// when the rail opens, reveal the current category: open the group that holds the selected
+// child, or the group itself when the current category is a group row
 function revealActiveFolder() {
   if (S.folder && S.folder !== 'all') {
     for (const f of S.folders) {
+      if (f.id === S.folder && f.children) { S.folderOpen.add(f.id); break; }
       if (f.children && f.children.some((c) => c.id === S.folder)) { S.folderOpen.add(f.id); break; }
     }
   }
