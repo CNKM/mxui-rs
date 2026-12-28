@@ -331,6 +331,7 @@ function renderRail() {
     }
   }
   tree.innerHTML = html;
+  renderCurFolder();
   const rq = $('#rail-q');
   if (rq) {
     rq.addEventListener('input', debounce((e) => { S.railQuery = e.target.value; renderRail(); const el = $('#rail-q'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 160));
@@ -375,6 +376,28 @@ function findFolder(id) {
     if (f.children) for (const c of f.children) if (c.id === id) return c;
   }
   return null;
+}
+
+// "当前分类" shown in the list bar (before the sort dropdown): the list and the search box
+// only work inside the selected folder, which is invisible once the left rail is collapsed.
+const FOLDER_FALLBACK = { all: '全部游戏', favorite: '收藏夹', available: '可运行 (ROM 完整)', unavailable: '缺少 ROM' };
+function folderPath(id) {
+  for (const f of S.folders) {
+    if (f.id === id) return [f.zh || f.id];
+    if (f.children) for (const c of f.children) if (c.id === id) return [f.zh || f.id, c.zh || c.id];
+  }
+  return [FOLDER_FALLBACK[id] || id];
+}
+function renderCurFolder() {
+  const el = $('#cur-folder');
+  if (!el) return;
+  const path = folderPath(S.folder);
+  const text = path.join(' · ');
+  el.innerHTML = `<span class="cf-k">分类</span><span class="cf-v">${esc(text)}</span>`;
+  el.classList.toggle('is-all', S.folder === 'all');
+  el.title = S.folder === 'all'
+    ? '当前分类：全部游戏（点击展开左侧栏选择分类）'
+    : `当前分类：${text}（列表和搜索只在这个分类内进行；点击回到全部游戏）`;
 }
 
 /* ---------------- filters chips ---------------- */
@@ -1463,6 +1486,10 @@ $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
   persistSetting({ view: S.view }); // keep the saved view (and the settings page) in sync
 }));
 $('#btn-rail').addEventListener('click', toggleRail);
+$('#cur-folder').addEventListener('click', () => {
+  if (S.folder !== 'all') setFolder('all');
+  else if ($('#layout').classList.contains('rail-collapsed')) toggleRail();
+});
 // fields where "larger / newer first" is the natural order; everything else sorts A→Z
 const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 'refresh']);
 $('#sort').addEventListener('change', (e) => { S.sort = e.target.value; S.asc = !SORT_DESC.has(S.sort); reloadList(); });
