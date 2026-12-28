@@ -1480,6 +1480,13 @@ document.addEventListener('keydown', (e) => {
     stepSelection(e.key === 'ArrowDown' ? 1 : -1);
   }
 });
+// focus the search box; existing text is selected so typing replaces it
+function focusSearch() {
+  const inp = $('#search');
+  if (!inp) return;
+  inp.focus();
+  if (inp.value) inp.select();
+}
 // ArrowDown in the search box: select the first row of the list and hand the keyboard over to
 // the list (so the following arrows move through the results)
 let jumpFirstOnLoad = false;
@@ -1499,6 +1506,7 @@ function stepSelection(delta) {
   let idx = -1;
   for (const [i, r] of S.cache) if (r.n === S.selected) { idx = i; break; }
   if (idx < 0 && Number.isFinite(S.selIdx) && S.selIdx < S.total) idx = S.selIdx; // selected row may have been evicted from the cache
+  if (delta < 0 && idx === 0) { focusSearch(); return; } // ArrowUp on the first row goes back to the search box
   if (idx < 0) idx = 0; else idx = Math.max(0, Math.min(S.total - 1, idx + delta));
   S.selIdx = idx; // keep the fallback position in sync with keyboard moves too
   const r = S.cache.get(idx);
