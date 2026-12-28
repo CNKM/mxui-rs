@@ -1660,7 +1660,7 @@ function initWindowChrome() {
   // restore folder from config
   if (S.cfg && S.cfg.last_folder && findFolder(S.cfg.last_folder)) { S.folder = S.cfg.last_folder; }
   syncQuickButtons();
-  renderRail();
+  revealActiveFolder(); // on start the current category is expanded when it is a group (or inside one)
   applyTheme(S.cfg.theme || 'aurora');
   reloadList();
   loadHero();
