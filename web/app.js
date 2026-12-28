@@ -55,7 +55,7 @@ const S = {
   favSet: new Set(),
   folder: 'all',
   q: '',
-  filters: { mt: 7, rt: 3, ds: 7, ct: 3, me: 3, st: 3, chd: 3 },
+  filters: { mt: 15, rt: 3, ds: 7, ct: 3, me: 3, st: 3, chd: 3 },
   sort: 'desc',
   asc: true,
   view: 'list',
@@ -375,9 +375,9 @@ function findFolder(id) {
 function activeFilterChips() {
   const chips = [];
   const f = S.filters;
-  if (f.mt !== 7) {
+  if (f.mt !== 15) {
     const names = [f.mt & 1 ? '街机' : '', f.mt & 2 ? '家用机' : '', f.mt & 4 ? '系统' : '', f.mt & 8 ? '设备' : ''].filter(Boolean);
-    chips.push({ key: 'mt', text: '类型：' + (names.join(' / ') || '无'), reset: { mt: 7 }, warn: false });
+    chips.push({ key: 'mt', text: '类型：' + (names.join(' / ') || '无'), reset: { mt: 15 }, warn: false });
   }
   if (f.rt !== 3) chips.push({ key: 'rt', text: f.rt === 1 ? '仅可运行' : '仅不可运行', reset: { rt: 3 } });
   if (f.ds !== 7) {
@@ -403,7 +403,7 @@ function renderFilterChips() {
   box.querySelectorAll('[data-chip]').forEach((b) => b.addEventListener('click', () => {
     const k = b.dataset.chip;
     if (k === 'q') { $('#search').value = ''; S.q = ''; $('#search').classList.remove('has-text'); }
-    else if (k === 'mt') S.filters.mt = 7;
+    else if (k === 'mt') S.filters.mt = 15;
     else if (k === 'rt') S.filters.rt = 3;
     else if (k === 'ds') S.filters.ds = 7;
     else if (k === 'ct') S.filters.ct = 3;
