@@ -287,13 +287,19 @@ async function loadFolders() {
 
 function L(zh) { return zh; } // interface is Chinese only (the old language option was removed)
 
-const FOLDER_ICONS = {
-  all: '◈', favorite: '★', available: '▶', unavailable: '◌',
-  'group:type': '▣', 'group:dump': '✦', 'group:flags': '✧', 'group:clone': '⧉',
-  'group:manufacturer': '▤', 'group:source': '⌗', 'group:year': '◷', 'group:player': '♟',
-  'group:display': '▭', 'group:resolution': '▦', 'group:refresh': '⟳', 'group:channel': '♪',
-  'group:ctrl': '✛', 'group:cpu': '⚙', 'group:custom': '❖',
+/* rail icons: inline SVG with one stroke weight; leaves get semantic icons (no triangles),
+   expandable groups get only a chevron caret */
+const RAIL_ICON = {
+  all: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
+  favorite: '<path d="M12 3.8l2.55 5.2 5.7.8-4.15 4 1 5.7L12 16.8l-5.1 2.7 1-5.7-4.15-4 5.7-.8z"/>',
+  available: '<circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.3l2.7 2.7 4.9-5.2"/>',
+  unavailable: '<circle cx="12" cy="12" r="8.5"/><path d="M8.2 12h7.6"/>',
 };
+const RAIL_CARET_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg>';
+function railIcon(id) {
+  const body = RAIL_ICON[id] || '<circle cx="12" cy="12" r="3"/>';
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+}
 
 function renderRail() {
   const tree = $('#rail-tree');
@@ -305,7 +311,7 @@ function renderRail() {
       if (q && !f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)) && !(f.zh + f.en).toLowerCase().includes(q)) continue;
       const open = S.folderOpen.has(f.id) || (q && f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)));
       html += `<div class="rail-group ${open ? 'open' : ''}" data-gid="${esc(f.id)}">`;
-      html += `<button class="rail-item" data-toggle="${esc(f.id)}"><span class="ri-caret">▶</span><span class="ri-ico">${FOLDER_ICONS[f.id] || '▸'}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+      html += `<button class="rail-item" data-toggle="${esc(f.id)}"><span class="ri-caret">${RAIL_CARET_SVG}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
       html += `<div class="rail-kids">`;
       let kids = f.children;
       if (q) kids = kids.filter((c) => (c.zh + c.en + c.id).toLowerCase().includes(q));
@@ -321,7 +327,7 @@ function renderRail() {
       html += `</div></div>`;
     } else {
       if (q && !(f.zh + f.en + f.id).toLowerCase().includes(q)) continue;
-      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}" data-folder="${esc(f.id)}"><span class="ri-ico">${FOLDER_ICONS[f.id] || '▸'}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}" data-folder="${esc(f.id)}"><span class="ri-ico">${railIcon(f.id)}</span><span class="ri-name">${esc(L(f.zh, f.en))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
     }
   }
   tree.innerHTML = html;
