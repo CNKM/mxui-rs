@@ -30,21 +30,20 @@ fn num_counts(m: HashMap<i64, i64>) -> Vec<(i64, i64)> {
     v
 }
 
-/// Signature of the `folders/*.ini` files (name + mtime), across every `categorypath` dir.
+/// Signature of the `folders/*.ini` files (name + mtime) in the MAME folder.
 pub fn folder_dir_sig(mame_dir: &std::path::Path) -> String {
+    let dir = mame_dir.join("folders");
     let mut parts: Vec<String> = Vec::new();
-    for dir in crate::mameini::category_dirs(mame_dir) {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let mt = std::fs::metadata(&p)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                parts.push(format!("{}:{}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), mt));
-            }
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let mt = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            parts.push(format!("{}:{}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), mt));
         }
     }
     parts.sort();

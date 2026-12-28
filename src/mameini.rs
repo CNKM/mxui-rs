@@ -151,7 +151,7 @@ pub fn resolve_paths(value: &str, mame_dir: &Path) -> Vec<PathBuf> {
 
 /// Load MAME's UI options file (`ui.ini`); it uses the same `key value` format as `mame.ini`.
 /// Newer MAME releases keep the image directory options there (`titles_directory`,
-/// `cabinets_directory`, ...) and the search path lists (`historypath`, `categorypath`).
+/// `cabinets_directory`, ...) and the search path list (`historypath`).
 pub fn load_ui(mame_dir: &Path) -> MameIni {
     MameIni::load(&mame_dir.join("ui.ini"))
 }
@@ -174,12 +174,3 @@ pub fn history_dirs(mame_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Directories searched for `folders/*.ini` category lists: `ui.ini` `categorypath`
-/// (MAME's default `folders`).
-pub fn category_dirs(mame_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = resolve_paths(&load_ui(mame_dir).get("categorypath").unwrap_or_default(), mame_dir);
-    if dirs.is_empty() {
-        dirs.push(mame_dir.join("folders"));
-    }
-    dirs
-}

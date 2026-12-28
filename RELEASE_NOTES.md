@@ -1,3 +1,12 @@
+# MXUI·RS v1.6.1
+
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
+
+## v1.6.1 修复（相对 v1.6.0）
+
+- **回退自定义文件夹的 `categorypath` 读取**：`folders/*.ini` 重新只从 MAME 目录下的 `folders` 读取（与 v1.5.6 一致），不再读 `ui.ini` 的 `categorypath`；修复左栏「自定义文件夹」把 MameEXT 分类包显示成 0、被截断到 2000 以及点击 mame_NOBIOS 报 500 的问题。
+
 # MXUI·RS v1.6.0
 
 MAME 的 GUI 外壳（作者 PeerLessSoul）。

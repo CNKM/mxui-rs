@@ -145,9 +145,7 @@ struct GamesParams {
 fn resolve_folder(st: &Arc<AppState>, folder: &str) -> (String, Option<Vec<String>>) {
     if let Some(cf) = folder.strip_prefix("custom:") {
         let mame_dir = st.cfg.read().unwrap().dir();
-        let name = format!("{}.ini", cf);
-        let dirs = crate::mameini::category_dirs(&mame_dir);
-        let path = crate::mameini::find_file(&dirs, &name).unwrap_or_else(|| mame_dir.join("folders").join(&name));
+        let path = mame_dir.join("folders").join(format!("{}.ini", cf));
         ("all".to_string(), Some(read_folder_file(&path)))
     } else {
         (folder.to_string(), None)

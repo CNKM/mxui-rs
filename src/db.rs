@@ -1054,19 +1054,14 @@ pub fn read_folder_file(path: &Path) -> Vec<String> {
 
 pub fn list_custom_folders(mame_dir: &Path) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for dir in crate::mameini::category_dirs(mame_dir) {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("ini")).unwrap_or(false)).collect();
-            files.sort();
-            for f in files {
-                let stem = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                if !seen.insert(stem.to_lowercase()) {
-                    continue;
-                }
-                let names = read_folder_file(&f);
-                out.push((stem, names));
-            }
+    let dir = mame_dir.join("folders");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("ini")).unwrap_or(false)).collect();
+        files.sort();
+        for f in files {
+            let stem = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let names = read_folder_file(&f);
+            out.push((stem, names));
         }
     }
     out
