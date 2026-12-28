@@ -1,3 +1,12 @@
+# MXUI·RS v1.5.6
+
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
+
+## v1.5.6 修复（相对 v1.5.5）
+
+- **搜索或切换分类后方向键定位修正**：列表重载后会清空旧的选中位置记录，方向键从新结果开头或当前选中项继续，不再跳到无关位置。
+
 # MXUI·RS v1.5.5
 
 MAME 的 GUI 外壳（作者 PeerLessSoul）。

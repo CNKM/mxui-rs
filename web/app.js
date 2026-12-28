@@ -463,6 +463,7 @@ function reloadList() {
   S.cache.clear();
   S.pending.clear();
   S.total = null;
+  S.selIdx = null; // the old list position means nothing after a reload
   $('#list-wrap').scrollTop = 0;
   $('#list-items').innerHTML = '';
   $('#list-empty').classList.add('hidden');
@@ -1407,7 +1408,7 @@ function stepSelection(delta) {
   if (S.total == null || S.total === 0) return;
   let idx = -1;
   for (const [i, r] of S.cache) if (r.n === S.selected) { idx = i; break; }
-  if (idx < 0 && Number.isFinite(S.selIdx)) idx = S.selIdx; // selected row may have been evicted from the cache
+  if (idx < 0 && Number.isFinite(S.selIdx) && S.selIdx < S.total) idx = S.selIdx; // selected row may have been evicted from the cache
   if (idx < 0) idx = 0; else idx = Math.max(0, Math.min(S.total - 1, idx + delta));
   S.selIdx = idx; // keep the fallback position in sync with keyboard moves too
   const r = S.cache.get(idx);
