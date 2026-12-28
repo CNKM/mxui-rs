@@ -409,11 +409,7 @@ function renderCurFolder() {
   el.innerHTML = `<span class="cf-k">分类</span><span class="cf-v">${esc(text)}</span>`;
   el.classList.toggle('is-all', S.folder === 'all');
   const collapsed = $('#layout').classList.contains('rail-collapsed');
-  el.title = collapsed
-    ? `当前分类：${text}（点击展开左侧分类列表）`
-    : S.folder === 'all'
-      ? '当前分类：全部游戏'
-      : `当前分类：${text}（列表和搜索只在这个分类内进行；点击回到全部游戏）`;
+  el.title = collapsed ? `当前分类：${text}（点击展开左侧分类列表）` : `当前分类：${text}`;
 }
 
 /* ---------------- filters chips ---------------- */
@@ -1503,10 +1499,8 @@ $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
 }));
 $('#btn-rail').addEventListener('click', toggleRail);
 $('#cur-folder').addEventListener('click', () => {
-  // the chip is the shortcut back to the category list: when the rail is hidden it pops it out
-  // (keeping the current category); when the rail is already visible it resets to 全部游戏
-  if ($('#layout').classList.contains('rail-collapsed')) { toggleRail(); return; }
-  if (S.folder !== 'all') setFolder('all');
+  // the chip only brings the category list back; it never changes the current category
+  if ($('#layout').classList.contains('rail-collapsed')) toggleRail();
 });
 // fields where "larger / newer first" is the natural order; everything else sorts A→Z
 const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 'refresh']);
