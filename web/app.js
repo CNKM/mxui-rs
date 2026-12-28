@@ -482,10 +482,12 @@ function listParams(offset, limit) {
 let listGen = 0;
 let dataVer = 0;
 let lastRenderKey = '';
+// the row highlight only belongs to the list while the keyboard is not in the search box
+function searchFocused() { return document.activeElement === $('#search'); }
 // selection-only update: toggle the .sel class in place, never rebuild the visible rows
 function syncSelection() {
   document.querySelectorAll('#list-items .row, #list-items .gcard').forEach((el) => {
-    el.classList.toggle('sel', el.dataset.name === S.selected);
+    el.classList.toggle('sel', el.dataset.name === S.selected && !searchFocused());
   });
 }
 function syncFavStar(name) {
@@ -601,7 +603,7 @@ function rowHtml(i, r) {
   const src = r.s ? `<span class="chip" title="驱动来源 ${esc(r.s)}">${esc(String(r.s).replace(/^.*\//, ''))}</span>` : '';
   const sv = r.sv ? '<span class="chip ok" title="支持即时存档">即时存档</span>' : '';
   const norun = r.run ? '' : '<span class="chip bad" title="驱动标记为不可运行">不可运行</span>';
-  return `<div class="row ${S.selected === r.n ? 'sel' : ''} ${r.c ? 'cloned' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="top:${i * ROW_H}px">
+  return `<div class="row ${S.selected === r.n && !searchFocused() ? 'sel' : ''} ${r.c ? 'cloned' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="top:${i * ROW_H}px">
     ${ico}
     <div class="row-main">
       <div class="row-title"><span class="t">${esc(title)}</span><span class="sub">${esc(sub)}</span></div>
@@ -633,7 +635,7 @@ function gridCardHtml(i, r, width) {
   const sub = loc ? r.d : (r.m || '');
   const favOn = S.favSet.has(r.n);
   const fav = `<button class="fav-btn g-fav${favOn ? ' on' : ''}" title="${favOn ? '取消收藏' : '收藏'}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
-  return `<div class="gcard ${S.selected === r.n ? 'sel' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="width:${width}px">
+  return `<div class="gcard ${S.selected === r.n && !searchFocused() ? 'sel' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="width:${width}px">
     ${fav}
     <div class="gcard-art">
       <img loading="lazy" src="/api/art/title/${encodeURIComponent(r.n)}" onerror="this.onerror=null;this.src='/api/art/snap/${encodeURIComponent(r.n)}';this.onerror=function(){this.parentNode.innerHTML='<span class=&quot;fallback&quot;>${esc((r.n || '?')[0].toUpperCase())}</span>'}">
@@ -1447,6 +1449,8 @@ document.addEventListener('click', (e) => {
 
 /* ---------------- top bar events ---------------- */
 $('#search').addEventListener('input', debounce(onSearchInput, 200));
+$('#search').addEventListener('focus', syncSelection);
+$('#search').addEventListener('blur', syncSelection);
 // the hero pick scans every matching machine on the server: wait for a typing pause before
 // asking for a new one (the list itself still follows the 200 ms debounce)
 const heroAfterSearch = debounce(loadHero, 450);
