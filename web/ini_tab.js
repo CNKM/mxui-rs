@@ -243,3 +243,60 @@ window.openDirPicker = function openDirPicker(inp) {
   });
   load((inp.value || '').split(';').map((s) => s.trim()).filter(Boolean).pop() || '');
 };
+
+/* ---------------- file picker (游戏名称列表) ----------------
+   Same look as the folder picker, but also lists files matching the extension filter from
+   /api/fs?files=<ext>. Clicking a file fills the input with its full path. */
+window.openFilePicker = function openFilePicker(inp, exts) {
+  const spec = exts || 'lst';
+  const ov = document.createElement('div');
+  ov.className = 'dirpick';
+  ov.innerHTML = `<div class="dirpick-box" role="dialog" aria-label="${T('选择文件')}">
+    <div class="dirpick-head"><b>${T('选择文件')}</b><span class="dirpick-key muted">${esc(spec)}</span><button type="button" class="dirpick-x" aria-label="${T('关闭')}">✕</button></div>
+    <div class="dirpick-bar"><button type="button" class="btn ghost dirpick-up" title="${T('上一级')}">${T('↑ 上一级')}</button><input class="dirpick-path" type="text" spellcheck="false" placeholder="${T('输入或粘贴路径后回车')}"></div>
+    <div class="dirpick-roots"></div>
+    <div class="dirpick-list"></div>
+    <div class="dirpick-foot"><span class="dirpick-sel muted"></span><button type="button" class="btn ghost dirpick-cancel">${T('取消')}</button></div>
+  </div>`;
+  document.body.appendChild(ov);
+  const q = (s) => ov.querySelector(s);
+  const pathInp = q('.dirpick-path'), listEl = q('.dirpick-list'), rootsEl = q('.dirpick-roots'), selEl = q('.dirpick-sel'), upBtn = q('.dirpick-up');
+  let cur = '';
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } };
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
+  document.addEventListener('keydown', onKey, true);
+  ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
+  q('.dirpick-x').addEventListener('click', close);
+  q('.dirpick-cancel').addEventListener('click', close);
+  const load = async (p) => {
+    listEl.innerHTML = `<div class="dirpick-msg muted">${T('读取中…')}</div>`;
+    try {
+      const r = await api('/api/fs?path=' + encodeURIComponent(p || '') + '&files=' + encodeURIComponent(spec));
+      cur = r.path; pathInp.value = cur;
+      selEl.textContent = cur;
+      upBtn.disabled = !r.parent; upBtn.dataset.parent = r.parent || '';
+      rootsEl.innerHTML = (r.roots || []).map((x) => `<button type="button" class="dirpick-root${x.path === cur ? ' active' : ''}" data-p="${esc(x.path)}">${esc(x.name)}</button>`).join('');
+      const dirsHtml = (r.dirs || []).map((d) => `<button type="button" class="dirpick-dir" data-p="${esc(d.path)}"><svg viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><span>${esc(d.name)}</span>${d.mame ? '<em class="dirpick-mame">MAME</em>' : ''}</button>`).join('');
+      const filesHtml = (r.files || []).map((f) => `<button type="button" class="dirpick-dir dirpick-file" data-f="${esc(f.path)}"><span>${esc(f.name)}</span><em class="dirpick-mame">${Math.max(1, Math.round((f.size || 0) / 1024))} KB</em></button>`).join('');
+      listEl.innerHTML = (dirsHtml || filesHtml) ? dirsHtml + filesHtml : `<div class="dirpick-msg muted">${T('（没有匹配的文件）')}</div>`;
+    } catch (e) {
+      listEl.innerHTML = `<div class="dirpick-msg err">${T('读取失败：')}${esc(e.message)}</div>`;
+    }
+  };
+  rootsEl.addEventListener('click', (e) => { const b = e.target.closest('.dirpick-root'); if (b) load(b.dataset.p); });
+  listEl.addEventListener('click', (e) => {
+    const f = e.target.closest('.dirpick-file');
+    if (f) {
+      inp.value = f.dataset.f;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      close();
+      inp.focus();
+      return;
+    }
+    const b = e.target.closest('.dirpick-dir');
+    if (b) load(b.dataset.p);
+  });
+  upBtn.addEventListener('click', () => { if (upBtn.dataset.parent) load(upBtn.dataset.parent); });
+  pathInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); load(pathInp.value.trim()); } });
+  load('');
+};

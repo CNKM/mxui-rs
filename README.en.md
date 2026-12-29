@@ -26,6 +26,7 @@ A GUI shell for MAME: one `mxui-rs.exe` file. Open it to browse, search and filt
 - **IPS patches**: `ips/<machine>/*.ips` and `ips/<machine>.dat` are packed into a patch package automatically and applied on next launch.
 - **Auto-update**: checks GitHub for a new version in the background after start, shows a prompt, then downloads (multi-threaded chunks) → replaces → restarts; a badge after the version in Settings → About does the same.
 - **Interface language**: Settings → General → Language offers 中文 / English, applied right after saving (both the UI and backend messages switch). The language files are `data\lang\zh.json` and `en.json` (Chinese source text → translation) and can be edited directly; missing keys fall back to the built-in defaults.
+- **Game names list**: Settings → General → Game names list picks a name table in any language (e.g. `mame_cn.lst`); the file is copied into the MAME folder and `system_names` is written to `ui.ini` (MAME shows those names on launch). Clearing it restores MAME's built-in names. Changing the list re-imports only the names (with a progress dialog), not the DATs.
 - **Interface**: dark aurora theme (Aurora / Ember / Matrix); a native window without system borders (the top bar is the title bar, with custom minimize / maximize / close buttons on the right) and a 1px theme gradient outline; single instance — launching again brings the existing window to the front.
 
 ## Interface
@@ -102,7 +103,7 @@ docs/
 - **Window**: system title bar, borders and shadow are removed (WS_POPUP + transparent window); the page top bar is the title bar (drag / double-click to maximize), custom minimize / maximize / close buttons in the top-right control the window over WebView2 IPC, and all four edges can still be dragged to resize; a 1px theme gradient outline around the window (`body.has-ipc::after`, cyan top-left → purple bottom-right) with a 1px dark inner outline and a soft inner shadow; panels sit 4–6px from the window edge with 12px radius (9px for list rows / cards, 7px for small controls). For debugging, set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` and inspect the page over the DevTools protocol.
 - **Local only**: the HTTP server binds `127.0.0.1` only and rejects requests with a non-local Host or a foreign Origin.
 - **Performance**: ROM zip indexes are read straight from the central directory and built in parallel with listxml / DAT import; full rebuilds write in batches (WAL/fsync off, 256MB page cache); DATs are written in primary-key order; ROM verification uses zero-copy deserialization; SQLite uses `mmap_size=512MB` with a large page cache; folder counts come from a single scan aggregation with background warm-up; artwork zip indexes are warmed up in the background; the first screen fetches 300 rows and prefetches two screens, paging carries `total` to skip repeated `COUNT(*)`; the atlas index is built on demand (single-threaded warm-up after the build, evicted after 10 minutes idle); list paging queries play count / rating only for the machines on the page; the random pick is a single-pass streaming weighted sample; the front-end row cache keeps only rows near the viewport; the build parses in a stream and writes into a temp table before an atomic swap, ROM verification reads and writes in batches, and the SQLite page cache and mmap limits are tuned per use.
-- **Info DATs**: `mameinfo.dat`, `messinfo.dat`, `command.dat`, `gameinit.dat`, `story.dat`, `sysinfo.dat`, `history.xml`, `scores3.htm`, `mame_cn.lst` (Chinese names, GBK/UTF-8) are imported automatically; incremental rebuild by file signature.
+- **Info DATs**: `mameinfo.dat`, `messinfo.dat`, `command.dat`, `gameinit.dat`, `story.dat`, `sysinfo.dat`, `history.xml`, `scores3.htm` are imported automatically; incremental rebuild by file signature. The game names list (`mame_cn.lst` etc., GBK/UTF-8) is imported separately — see Settings → General → Game names list.
 - **Artwork/video**: `icons/icons.zip` (`<romset>.ico`), `snap/snap.zip`, `titles/titles.zip`, `snap/<romset>/0000.png` and the `flyer/cabinet/marquee/cpanel/pcb/cover/end/boss/logo/score/versus/gameover/select/artpreview/howto/video` folders; in-memory zip index with on-demand reads.
 
 ### Build
@@ -124,6 +125,7 @@ Debug builds use the Windows GUI subsystem too (no console window); in debug bui
 | `<exe>\data\lang\zh.json`, `en.json` | default language files written on first start (existing files are kept; edit freely) |
 | `<exe>\data\WEB\` | WebView2 user data folder (cache / GPU cache etc., created on first window open) |
 | `<mame_dir>\mame.ini` (backup `mame.ini.mxui-rs.bak`) | only when Save settings is clicked in Settings → MAME options |
+| `<mame_dir>\ui.ini` (backup `ui.ini.mxui-rs.bak`) | only when the game names list changes in Settings → General; touches only the `system_names` line |
 | `<mame_dir>\ipscache\roms\<romset>.zip`, `ipscache\cfg\` | only when IPS patches are applied |
 
 Nothing else is written by the app; MAME itself writes cfg/nvram/snap etc. according to its `mame.ini`.
@@ -147,7 +149,7 @@ SQLite tables: `machines` (one row per machine: name / Chinese and English names
 | POST | `/api/audit` | re-verify ROMs |
 | POST | `/api/retry` | retry the background library build after an init failure |
 | GET/POST | `/api/ini` | read / batch-save mame.ini options |
-| GET | `/api/fs?path=` | folder browsing (for the folder picker) |
+| GET | `/api/fs?path=&files=` | folder browsing (folder / file picker; `files` is a comma-separated extension filter such as `lst`) |
 | GET/POST | `/api/settings` | read / save config |
 | POST | `/api/favorite` `{name, add}` | add / remove favorite |
 | POST | `/api/last-folder` `{folder}` | remember the current folder (restored on next start) |

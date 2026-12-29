@@ -542,6 +542,8 @@ impl Db {
             [],
         )
         .map_err(|e| e.to_string())?;
+        // 清除中文名（列表为空）时，拼音首字母也一并清掉，避免残留匹配
+        tx.execute("UPDATE machines SET py = '' WHERE localized = ''", []).map_err(|e| e.to_string())?;
         // refresh pinyin initials for the localized names
         {
             let rows: Vec<(i64, String)> = {
@@ -982,6 +984,7 @@ impl Db {
                 }
             }
         }
+        s.names_count = c.query_row("SELECT COUNT(*) FROM cn", [], |r| r.get(0)).unwrap_or(0);
         s.favorites = c.query_row("SELECT COUNT(*) FROM favorites", [], |r| r.get(0)).unwrap_or(0);
         s.plays = c.query_row("SELECT COALESCE(SUM(count),0) FROM plays", [], |r| r.get(0)).unwrap_or(0);
         s.played = c.query_row("SELECT COUNT(*) FROM plays", [], |r| r.get(0)).unwrap_or(0);
@@ -1011,6 +1014,8 @@ pub struct StateSnapshot {
     pub played: i64,
     pub rated: i64,
     pub rating_sum: i64,
+    /// 游戏名称列表（cn 表）当前条数
+    pub names_count: i64,
 }
 
 #[derive(Clone, Default)]

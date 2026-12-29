@@ -1,3 +1,16 @@
+# MXUI·RS v1.8.0
+
+MAME 的 GUI 外壳（作者 PeerLessSoul）。
+单文件 mxui-rs.exe：Rust 后端（axum + SQLite）+ WebView2 原生窗口（wry/tao）承载界面。
+
+## v1.8.0 新功能与改进（相对 v1.7.0）
+
+- **游戏名称列表**：设置 → 常规 → 游戏名称列表 可选任意语言的名称表（如 `mame_cn.lst`）；选中后复制到 MAME 目录（ui.ini 同级）并写入 `ui.ini` 的 `system_names`，MAME 启动即显示该名称；清空则恢复 MAME 内置名称。配置字段与界面文案都是语言中性的，不写死「中文」。
+- **独立导入 + 进度弹窗**：名称列表不再计入 DAT 签名，改它只重导名称表本身，不再重导 history.xml 等 DAT；保存后弹出进度框，完成后显示已导入条数与文件名，进行中不能关闭，失败显示原因。
+- **只改 ui.ini 的一行**：写入 `system_names` 前备份 `ui.ini.mxui-rs.bak`，不动 `historypath`、`mame.ini` 等其它设置。
+- **内置文件选择器**：设置里的游戏名称列表用文件选择器挑 `.lst` 文件（显示大小，可输入路径），沿用目录选择器的样式。
+- **老配置迁移**：升级后若 MAME 目录里有 `mame_cn.lst` / `mame_cn_utf8.lst` 会自动沿用；首次升级会重导一次 DAT 资料（因 DAT 签名格式变化）。
+
 # MXUI·RS v1.7.0
 
 MAME 的 GUI 外壳（作者 PeerLessSoul）。

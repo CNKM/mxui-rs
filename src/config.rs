@@ -51,6 +51,9 @@ pub struct Config {
     pub icon_size: u32,
     pub hide_console: bool,
     pub extra_args: String,
+    /// 游戏名称列表（任意语言的 mame_cn.lst 等）：文件名，文件放在 MAME 目录（ui.ini 同级）；
+    /// 同时写入 ui.ini 的 system_names；空 = 默认（MAME 内置名称）。
+    pub names_list: String,
     pub last_machine: String,
     pub last_folder: String,
     pub art_dirs: HashMap<String, String>,
@@ -81,6 +84,7 @@ impl Default for Config {
             icon_size: ICON_DEFAULT,
             hide_console: true,
             extra_args: String::new(),
+            names_list: String::new(),
             last_machine: String::new(),
             last_folder: "all".to_string(),
             art_dirs: HashMap::new(),
@@ -136,12 +140,32 @@ pub fn db_path() -> PathBuf {
 pub fn load() -> Config {
     let p = config_path();
     if let Ok(s) = std::fs::read_to_string(&p) {
-        if let Ok(mut c) = serde_json::from_str::<Config>(&s) {
-            c.normalize();
-            return c;
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+            if let Ok(mut c) = serde_json::from_value::<Config>(v.clone()) {
+                c.normalize();
+                // 旧配置里没有 names_list 字段：沿用 MAME 目录里已有的名称列表（老用户升级后名称不丢）
+                if v.get("names_list").is_none() && c.names_list.is_empty() {
+                    c.names_list = detect_names_list(&c.mame_dir);
+                }
+                return c;
+            }
         }
     }
     Config::default()
+}
+
+/// 旧配置迁移：MAME 目录（ui.ini 同级）里直接放着的游戏名称列表文件。
+fn detect_names_list(mame_dir: &str) -> String {
+    if mame_dir.trim().is_empty() {
+        return String::new();
+    }
+    let dir = Path::new(mame_dir);
+    for name in ["mame_cn.lst", "mame_cn_utf8.lst"] {
+        if dir.join(name).is_file() {
+            return name.to_string();
+        }
+    }
+    String::new()
 }
 
 pub fn save(cfg: &Config) -> std::io::Result<()> {

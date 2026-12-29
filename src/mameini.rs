@@ -94,6 +94,19 @@ impl MameIni {
         false
     }
 
+    /// Update an existing option, or append a new line when the key is not in the file yet.
+    pub fn set_or_add(&mut self, key: &str, value: &str) {
+        if self.set(key, value) {
+            return;
+        }
+        self.lines.push(IniLine {
+            raw: format_value(key, value),
+            key: Some(key.to_string()),
+            value: Some(value.to_string()),
+            section: None,
+        });
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);

@@ -109,6 +109,7 @@ async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
             "sysinfo": dat("sysinfo"),
         },
         "progress": prog,
+        "names_count": snap.names_count,
         "busy": st.busy.load(Ordering::Relaxed),
         "running": running,
         "last_exit": last_exit,
@@ -459,9 +460,9 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
     // serialize config writes: a last-folder / last-machine save must not be overwritten by the
     // snapshot this request carries (and vice versa)
     let _save = st.save_lock.lock().unwrap();
-    let (old_dir, old_exe) = {
+    let (old_dir, old_exe, old_cn) = {
         let c = st.cfg.read().unwrap();
-        (c.mame_dir.clone(), c.mame_exe.clone())
+        (c.mame_dir.clone(), c.mame_exe.clone(), c.names_list.clone())
     };
     // window geometry is owned by the shell (written when the app window closes) — keep it
     {
@@ -492,6 +493,48 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
             );
         }
     }
+    // 游戏名称列表：用户选的是任意路径 → 复制到 MAME 目录（ui.ini 同级），配置只存文件名；
+    // 已经是文件名（MAME 目录里存在）就直接用；空 = 清除（默认英文）
+    let mdir = newcfg.dir();
+    let mut cn = newcfg.names_list.trim().to_string();
+    let mut cn_copied = false;
+    if !cn.is_empty() {
+        let p = PathBuf::from(&cn);
+        let is_path = p.is_absolute() || cn.contains('/') || cn.contains('\\');
+        if is_path {
+            if !p.is_file() {
+                return err_json(StatusCode::BAD_REQUEST, crate::tr!("未找到游戏名称列表文件：{}", cn));
+            }
+            let fname = match p.file_name() {
+                Some(f) => f.to_string_lossy().to_string(),
+                None => return err_json(StatusCode::BAD_REQUEST, crate::tr!("未找到游戏名称列表文件：{}", cn)),
+            };
+            let target = mdir.join(&fname);
+            let same = std::fs::canonicalize(&p).ok() == std::fs::canonicalize(&target).ok();
+            if !same {
+                if let Err(e) = std::fs::copy(&p, &target) {
+                    return err_json(StatusCode::BAD_REQUEST, crate::tr!("复制游戏名称列表失败：{}", e));
+                }
+                cn_copied = true;
+            }
+            cn = fname;
+        } else if !mdir.join(&cn).is_file() {
+            // 换了 MAME 目录：旧目录里有这个文件就带过来，否则当作清除
+            let old_file = PathBuf::from(&old_dir).join(&cn);
+            if path_changed && old_file.is_file() {
+                let _ = std::fs::copy(&old_file, mdir.join(&cn));
+            }
+            if !mdir.join(&cn).is_file() {
+                if path_changed {
+                    cn.clear();
+                } else {
+                    return err_json(StatusCode::BAD_REQUEST, crate::tr!("未找到游戏名称列表文件：{}", cn));
+                }
+            }
+        }
+    }
+    newcfg.names_list = cn;
+    let cn_changed = old_cn != newcfg.names_list || path_changed || cn_copied;
     // persist first: a failed write must leave the running config untouched
     if let Err(e) = config::save(&newcfg) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
@@ -501,10 +544,16 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
         *c = newcfg.clone();
     }
     crate::i18n::set_lang(&newcfg.lang);
+    if cn_changed {
+        // 同步到 MAME 自己的 ui.ini（system_names）；清除时写回默认（空 = 英文）
+        crate::library::write_system_names(&newcfg.dir(), &newcfg.names_list);
+    }
     if path_changed {
         st.reset_mame_context();
         crate::ensure_data(st.clone(), false);
         spawn_art_warmer(st.clone());
+    } else if cn_changed {
+        crate::ensure_data(st.clone(), false);
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -672,6 +721,8 @@ async fn api_ips_apply(State(st): State<Arc<AppState>>, Json(b): Json<IpsApplyBo
 #[derive(Deserialize, Default)]
 struct FsParams {
     path: Option<String>,
+    /// 逗号分隔的扩展名过滤（如 `lst`；`*` = 全部文件）；给出时响应里附带 `files` 列表
+    files: Option<String>,
 }
 
 fn fs_roots() -> Vec<Value> {
@@ -732,12 +783,43 @@ async fn api_fs(State(st): State<Arc<AppState>>, Query(q): Query<FsParams>) -> J
             json!({ "name": name, "path": path, "mame": mame })
         })
         .collect();
+    let mut files: Vec<Value> = Vec::new();
+    if let Some(spec) = q.files.as_deref() {
+        let exts: Vec<String> = spec
+            .split(',')
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let all = exts.iter().any(|e| e == "*");
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut v: Vec<(String, String, u64)> = Vec::new();
+            for e in rd.flatten() {
+                let p = e.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                let ok = all
+                    || p.extension()
+                        .map(|x| exts.contains(&x.to_string_lossy().to_ascii_lowercase()))
+                        .unwrap_or(false);
+                if !ok {
+                    continue;
+                }
+                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                v.push((name, p.to_string_lossy().to_string(), size));
+            }
+            v.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            files = v.into_iter().map(|(name, path, size)| json!({ "name": name, "path": path, "size": size })).collect();
+        }
+    }
     Json(json!({
         "path": dir.to_string_lossy().to_string(),
         "parent": parent,
         "dirs": dirs,
         "roots": roots,
         "mame": dir.join("mame.exe").is_file() || dir.join("mame.ini").is_file(),
+        "files": files,
     }))
 }
 

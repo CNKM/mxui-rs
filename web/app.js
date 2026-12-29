@@ -133,6 +133,7 @@ const STAGE_LABEL = {
   listxml: T('正在读取 MAME 机台列表 (-listxml)'),
   'db-import': T('正在写入 SQLite 数据库'),
   dats: T('正在导入 DAT 资料'),
+  names: T('正在导入游戏名称列表'),
   'roms-index': T('正在索引 ROM 压缩包'),
   audit: T('正在校验 ROM'),
 };
@@ -172,6 +173,7 @@ async function pollState() {
     }
     updateBootModal(st, prog);
     updateAuditModal(st, prog);
+    updateNamesModal(st, prog);
 
     // running
     const r = st.running;
@@ -1185,6 +1187,7 @@ async function openSettings(tab = 'general') {
     if (g('#st-hide')) draft.hide_console = g('#st-hide').checked;
     if (g('#st-audit')) draft.auto_audit = g('#st-audit').checked;
     if (g('#st-extra')) draft.extra_args = g('#st-extra').value;
+    if (g('#st-nameslist')) draft.names_list = g('#st-nameslist').value.trim();
     if (g('#st-theme')) draft.theme = g('#st-theme').value;
     if (g('#st-iconsize')) draft.icon_size = clampIconSize(g('#st-iconsize').value);
     if (g('#st-mamedir')) draft.mame_dir = g('#st-mamedir').value.trim();
@@ -1197,6 +1200,7 @@ async function openSettings(tab = 'general') {
     if (curTab === 'general') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">${T('语言')}<small>${T('界面语言，保存后立即生效')}</small></div><select id="st-lang"><option value="zh">中文</option><option value="en">English</option></select></div>
+      <div class="form-row"><div class="fl">${T('游戏名称列表')}<small>${T('游戏名称列表文件（如 mame_cn.lst）')}</small></div><div class="ctl-path"><input id="st-nameslist" type="text" value="${esc(draft.names_list || '')}" placeholder="${T('默认（不启用）')}"><button type="button" class="path-browse" id="st-nameslist-browse">${T('浏览')}</button><button type="button" class="path-browse" id="st-nameslist-clear">${T('清除')}</button></div></div>
       <div class="form-row"><div class="fl">${T('视图')}<small>${T('列表显示 / 封面网格，与顶栏切换同步')}</small></div><select id="st-view"><option value="list">${T('列表')}</option><option value="grid">${T('封面网格')}</option></select></div>
       <div class="form-row"><div class="fl">${T('隐藏 MAME 控制台窗口')}</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
       <div class="form-row"><div class="fl">${T('启动后自动校验 ROM')}<small>${T('扫描 rompath 下 zip 并校验 CRC')}</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
@@ -1205,6 +1209,12 @@ async function openSettings(tab = 'general') {
         body.querySelector('#st-lang').value = draft.lang === 'en' ? 'en' : 'zh';
       body.querySelector('#st-hide').checked = draft.hide_console !== false;
       body.querySelector('#st-audit').checked = draft.auto_audit !== false;
+      body.querySelector('#st-nameslist-browse').addEventListener('click', () => openFilePicker(body.querySelector('#st-nameslist')));
+      body.querySelector('#st-nameslist-clear').addEventListener('click', () => {
+        const i = body.querySelector('#st-nameslist');
+        i.value = '';
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
     } else if (curTab === 'paths') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">${T('MAME 目录')}<small>${T('包含 mame.exe / mame.ini / roms / dats 的目录')}</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="${T('浏览文件夹…')}">${T('浏览')}</button></div></div>
@@ -1257,6 +1267,7 @@ async function openSettings(tab = 'general') {
     }
     harvest();
     const next = draft;
+    const namesChanged = (next.names_list || '') !== (cfg.names_list || '');
     try {
       const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
       if (r.ok) {
@@ -1269,6 +1280,8 @@ async function openSettings(tab = 'general') {
         applyTheme(next.theme || 'aurora');
         await loadFolders();
         reloadList();
+        // 游戏名称列表变了：弹进度框等后台导入完成（避免用户以为没反应直接关程序）
+        if (namesChanged) openNamesModal();
       }
     } catch (e) { toast(T('保存失败'), e.message, 'err'); }
   });
@@ -1656,6 +1669,75 @@ $('#btn-audit').addEventListener('click', async () => {
   }
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
+
+/* ---------------- 游戏名称列表导入弹窗 ---------------- */
+const namesUi = { open: false, seen: false, done: false, t0: 0 };
+function openNamesModal() {
+  if ($('#modal-root').lastElementChild) closeModal(true);
+  const html = `
+    <div class="modal-head"><h3>${T('游戏名称列表')}</h3></div>
+    <div class="modal-body">
+      <div class="boot-stage"><span id="names-stage">${T('正在导入游戏名称列表…')}</span><span class="bs-pct" id="names-pct"></span></div>
+      <div class="boot-bar indet" id="names-bar"><i id="names-fill"></i></div>
+      <div class="audit-result hidden" id="names-result"></div>
+    </div>
+    <div class="modal-foot"><button class="btn primary" id="names-close" disabled>${T('导入中…')}</button></div>`;
+  namesUi.open = true; namesUi.seen = false; namesUi.done = false; namesUi.t0 = Date.now();
+  modalLocked = true; // 导入完成前不允许关闭
+  const m = openModal(html, { cls: 'audit-modal', onClose: () => { namesUi.open = false; modalLocked = false; } });
+  m.querySelector('#names-close').addEventListener('click', () => closeModal());
+}
+function unlockNames() {
+  modalLocked = false;
+  const btn = $('#names-close');
+  if (btn) { btn.disabled = false; btn.textContent = T('关闭'); }
+}
+function updateNamesModal(st, prog) {
+  if (!namesUi.open) return;
+  const stageEl = $('#names-stage');
+  if (!stageEl) return;
+  const bar = $('#names-bar'), fill = $('#names-fill'), pctEl = $('#names-pct'), res = $('#names-result');
+  const p = prog || {};
+  if (p.stage === 'error') {
+    namesUi.seen = true; namesUi.done = true;
+    bar.classList.remove('indet'); fill.style.width = '0%';
+    stageEl.textContent = T('导入失败'); pctEl.textContent = '';
+    res.innerHTML = `<div class="ar-title">${T('导入失败')}</div><div class="ar-note">${esc(p.msg || T('未知错误'))}</div>`;
+    res.classList.remove('hidden');
+    unlockNames();
+    return;
+  }
+  if (p.stage === 'names') {
+    namesUi.seen = true;
+    stageEl.textContent = T('正在导入游戏名称列表…');
+    if (p.total > 0) {
+      const pct = Math.min(100, Math.round((p.cur / p.total) * 100));
+      bar.classList.remove('indet'); fill.style.width = pct + '%';
+      pctEl.textContent = pct + '%';
+    } else { bar.classList.add('indet'); pctEl.textContent = ''; }
+    return;
+  }
+  if (p.stage && p.stage !== 'idle') {
+    // 其它阶段（例如同时换了 MAME 目录触发重建）：照常显示阶段名，继续等 names 阶段
+    stageEl.textContent = STAGE_LABEL[p.stage] || p.stage;
+    bar.classList.add('indet'); pctEl.textContent = '';
+    return;
+  }
+  // 还没看到 names 阶段：后台任务可能刚启动（busy）——等；空闲了才认为结束
+  if (!namesUi.seen && st.busy) return;
+  if (namesUi.done) return;
+  namesUi.done = true;
+  bar.classList.remove('indet'); fill.style.width = '100%';
+  stageEl.textContent = T('导入完成'); pctEl.textContent = '';
+  const file = (S.cfg && S.cfg.names_list) || '';
+  const n = Number(st.names_count) || 0;
+  const note = file
+    ? T('已导入 {n} 条 · {file}', { n: fmtNum(n), file })
+    : T('已恢复默认名称');
+  res.innerHTML = `<div class="ar-title">${T('导入完成')}</div><div class="ar-note">${esc(note)}</div>`;
+  res.classList.remove('hidden');
+  unlockNames();
+}
 
 /* ---------------- custom window chrome (frameless WebView2 window) ---------------- */
 function initWindowChrome() {

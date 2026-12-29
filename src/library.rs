@@ -28,29 +28,54 @@ pub fn file_sig(p: &Path) -> String {
     }
 }
 
-fn cn_file_path(mame_dir: &Path) -> Option<PathBuf> {
-    let cands = [
-        mame_dir.join("Lang").join("Chinese_Simplified").join("mame_cn_utf8.lst"),
-        mame_dir.join("Lang").join("Chinese_Simplified").join("mame_cn.lst"),
-        mame_dir.join("mame_cn_utf8.lst"),
-        mame_dir.join("mame_cn.lst"),
-        mame_dir.join("lang").join("Chinese_Simplified").join("mame_cn.lst"),
-    ];
-    if let Some(p) = cands.into_iter().find(|p| p.is_file()) {
-        return Some(p);
+/// 配置的游戏名称列表文件：`names_list` 是 MAME 目录（ui.ini 同级）里的文件名（也兼容绝对路径）；
+/// 空 = 未配置（MAME 内置名称）。
+pub fn cn_file_path(mame_dir: &Path, names_list: &str) -> Option<PathBuf> {
+    let name = names_list.trim();
+    if name.is_empty() {
+        return None;
     }
-    // also look in the ui.ini `historypath` folders (e.g. a dats folder outside the MAME dir)
-    let hd = crate::mameini::history_dirs(mame_dir);
-    crate::mameini::find_file(&hd, "mame_cn.lst").or_else(|| crate::mameini::find_file(&hd, "mame_cn_utf8.lst"))
+    let p = PathBuf::from(name);
+    let p = if p.is_absolute() { p } else { mame_dir.join(p) };
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
 }
 
-fn load_cn(mame_dir: &Path) -> HashMap<String, String> {
-    if let Some(p) = cn_file_path(mame_dir) {
+fn load_cn(mame_dir: &Path, names_list: &str) -> HashMap<String, String> {
+    if let Some(p) = cn_file_path(mame_dir, names_list) {
         if let Some(t) = dats::read_text_file(&p) {
             return dats::parse_cn_lst(&t);
         }
     }
     HashMap::new()
+}
+
+/// 把游戏名称列表的选择写进 MAME 自己的 `ui.ini`：`system_names = name`（空 = 默认，英文）。
+/// 只改 `system_names` 这一行（没有就追加），写前备份 `ui.ini.mxui-rs.bak`；不动其它选项。
+pub fn write_system_names(mame_dir: &Path, name: &str) {
+    let name = name.trim();
+    let ui = mame_dir.join("ui.ini");
+    let mut ini = MameIni::load(&ui);
+    let cur = ini.get("system_names").unwrap_or_default();
+    if cur == name {
+        return;
+    }
+    if name.is_empty() {
+        // 清除：写回默认（空）。ui.ini 里本来就没有这一行时已经是默认，不必动文件
+        if ini.get("system_names").is_none() {
+            return;
+        }
+        ini.set("system_names", "");
+    } else {
+        ini.set_or_add("system_names", name);
+    }
+    if ui.is_file() {
+        let _ = std::fs::copy(&ui, mame_dir.join("ui.ini.mxui-rs.bak"));
+    }
+    let _ = ini.save();
 }
 
 /// Run `mame -listxml`, parse it as a stream and write the machines into a staging table chunk
@@ -81,7 +106,7 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
             return Err(crate::i18n::t("无法读取 mame.exe -listxml 的输出"));
         }
     };
-    let cn = load_cn(&mame_dir);
+    let cn = load_cn(&mame_dir, &cfg.names_list);
     let mut conn = st.db.conn().map_err(|e| crate::tr!("打开数据库失败：{}", e))?;
     if let Err(e) = st.db.begin_replace(&conn) {
         let _ = child.kill();
@@ -192,7 +217,6 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
         ("sysinfo", find("sysinfo.dat")),
         ("history", find("history.xml")),
         ("scores", find("scores3.htm")),
-        ("cn", cn_file_path(&mame_dir)),
     ];
     let mut sig_parts: Vec<String> = Vec::new();
     for (name, p) in &files {
@@ -205,14 +229,15 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
     if st.db.get_meta("dats_sig").as_deref() == Some(sig.as_str()) {
         return Ok(());
     }
-    // 8 steps: mameinfo(+messinfo), command, gameinit, story, sysinfo, history, scores, cn
-    let total_steps = 8u64;
+    // 7 steps: mameinfo(+messinfo), command, gameinit, story, sysinfo, history, scores
+    // (游戏名称列表单独走 import_names_blocking，改它不会重导这些 DAT)
+    let total_steps = 7u64;
     set_progress(st, "dats", 0, total_steps);
     // Parse every DAT concurrently (they are independent files), then import the results
     // sequentially — SQLite is single-writer.
     let hist_path = find("history.xml");
     let sc_path = find("scores3.htm");
-    let (info_map, small_maps, hist, scores, cn) = std::thread::scope(|s| {
+    let (info_map, small_maps, hist, scores) = std::thread::scope(|s| {
         let h_info = s.spawn(|| {
             let mut map: HashMap<String, String> = HashMap::new();
             for (name, p) in &files {
@@ -249,13 +274,11 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
         });
         let h_hist = s.spawn(|| hist_path.as_deref().map(dats::parse_history_xml));
         let h_scores = s.spawn(|| sc_path.as_deref().and_then(dats::read_text_file).map(|t| dats::parse_scores_html(&t)));
-        let h_cn = s.spawn(|| load_cn(&mame_dir));
         (
             h_info.join().unwrap_or_default(),
             h_small.join().unwrap_or_default(),
             h_hist.join().ok().flatten(),
             h_scores.join().ok().flatten(),
-            h_cn.join().unwrap_or_default(),
         )
     });
     let mut i = 0u64;
@@ -296,12 +319,6 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
     }
     i += 1;
     set_progress(st, "dats", i, total_steps);
-    // Chinese names: a missing / empty list must not wipe the names already stored
-    if !cn.is_empty() {
-        note_fail(&mut failed, &crate::i18n::t("中文名"), st.db.import_cn(&cn));
-    }
-    i += 1;
-    set_progress(st, "dats", i, total_steps);
     match failed {
         None => {
             st.db.set_meta("dats_sig", &sig);
@@ -313,6 +330,37 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
             Err(crate::tr!("DAT 资料导入失败：{}", e))
         }
     }
+}
+
+/// 游戏名称列表导入：独立于 DAT 签名，改名称列表只重导它本身（读文件 → cn 表 → localized + 拼音）。
+/// names_list 为空 = 清除已存名字（恢复 MAME 内置名称）；配置了但文件缺失/为空 = 保留已存名字。
+fn import_names_blocking(st: &AppState) -> Result<(), String> {
+    let cfg = st.cfg.read().unwrap().clone();
+    let mame_dir = cfg.dir();
+    let name = cfg.names_list.trim().to_string();
+    let path = cn_file_path(&mame_dir, &name);
+    let sig = if name.is_empty() {
+        "none".to_string()
+    } else {
+        match &path {
+            Some(p) => format!("{}:{}", name, file_sig(p)),
+            None => format!("{}:missing", name),
+        }
+    };
+    if st.db.get_meta("names_sig").as_deref() == Some(sig.as_str()) {
+        return Ok(());
+    }
+    set_progress(st, "names", 0, 2);
+    let map = load_cn(&mame_dir, &name);
+    set_progress(st, "names", 1, 2);
+    if name.is_empty() {
+        st.db.import_cn(&HashMap::new()).map_err(|e| crate::tr!("游戏名称列表导入失败：{}", e))?;
+    } else if !map.is_empty() {
+        st.db.import_cn(&map).map_err(|e| crate::tr!("游戏名称列表导入失败：{}", e))?;
+    }
+    st.db.set_meta("names_sig", &sig);
+    set_progress(st, "names", 2, 2);
+    Ok(())
 }
 
 /// Cheap signature of the rom directories (zip count + total size + newest mtime).
@@ -391,6 +439,10 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
             let cfg = st2.cfg.read().unwrap().clone();
+            // 启动时同步：已配置的游戏名称列表 → MAME 的 ui.ini `system_names`
+            if !cfg.names_list.trim().is_empty() {
+                write_system_names(&cfg.dir(), &cfg.names_list);
+            }
             let exe = cfg.mame_exe_path();
             if !exe.is_file() {
                 return Err(crate::tr!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
@@ -435,6 +487,12 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                 None
             };
             if let Err(e) = import_dats_blocking(&st2) {
+                if need_import {
+                    st2.db.bulk_mode(false);
+                }
+                return Err(e);
+            }
+            if let Err(e) = import_names_blocking(&st2) {
                 if need_import {
                     st2.db.bulk_mode(false);
                 }
