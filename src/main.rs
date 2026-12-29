@@ -10,6 +10,7 @@ mod config;
 mod dats;
 mod db;
 mod folders;
+mod i18n;
 mod ips;
 mod library;
 mod listxml;
@@ -74,6 +75,8 @@ fn main() {
         attach_parent_console();
     }
     let mut cfg = config::load();
+    i18n::ensure_files();
+    i18n::set_lang(&cfg.lang);
     let mut no_open = false;
     let mut force = false;
     let mut port_override: Option<u16> = None;

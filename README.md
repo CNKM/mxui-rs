@@ -1,5 +1,7 @@
 # MXUI·RS
 
+简体中文 | [English](README.en.md)
+
 MAME 的 GUI 外壳：单文件 `mxui-rs.exe`，打开就能浏览、搜索、筛选几万台 MAME 机台，看图集和资料，校验 ROM，改 `mame.ini`，一键启动游戏。
 
 > **说明**
@@ -23,6 +25,7 @@ MAME 的 GUI 外壳：单文件 `mxui-rs.exe`，打开就能浏览、搜索、�
 - **收藏**：每条游戏行和网格卡上有一颗五角星，点亮即收藏，再点取消（不改变选中项，也不触发启动）；收藏夹可筛选。
 - **IPS 补丁**：`ips/<machine>/*.ips`、`ips/<machine>.dat` 自动生成补丁包，下次启动生效。
 - **自动更新**：启动后在后台检查 GitHub 新版本，有新版弹出提示，一键下载（多线程分片）→ 替换 → 重启；「设置 → 关于」版本号后面有徽章，点一下也能更新。
+- **界面语言**：设置 → 常规 → 语言 可选 中文 / English，保存后立即生效（界面与后端提示一起切换）。语言文件是 `data\lang\zh.json` 与 `en.json`（中文原文 → 译文），可直接编辑，下次启动生效；缺失的键自动回退到内置默认。
 - **界面**：暗色极光主题（Aurora / Ember / Matrix 可切）；无系统边框的原生窗口（顶栏即标题栏，右上角自绘最小化 / 最大化 / 关闭），直角窗口 + 1px 主题渐变描边；单实例，重复启动只把已有窗口带到最前。
 
 ## 界面
@@ -66,6 +69,7 @@ src/
   shell.rs     WebView2 原生窗口（tao + wry，用户数据目录 data\WEB）、游戏窗口置前、单实例唤出窗口
   update.rs    GitHub 最新版本检查（WinHTTP）、Range 分片多线程下载、替换 exe 并自动重启
   config.rs    配置（<exe>\data\config.json）与 MAME 目录探测
+  i18n.rs      界面语言：内嵌语言文件、写出 data\lang、读取用户覆盖、/api/lang.js 脚本
   pinyin.rs    汉字 → 拼音首字母表（供中文拼音搜索）
   mameini.rs   mame.ini 解析/保存（保留注释与分区）
   listxml.rs   mame -listxml 流式解析（quick-xml）→ Machine 结构
@@ -82,7 +86,10 @@ web/
   ini_meta.js  mame.ini 318 项的类型与中文说明
   ini_tab.js   MAME 选项页（分类页签、搜索、草稿保存）与目录选择器
   boot.js      启动等待窗与首次使用引导（选择 MAME 目录、失败原因与重试）
+  i18n.js      前端翻译（window.T / applyI18n，字典来自 /api/lang.js）
   update_ui.js 自动更新界面（启动检查、更新弹窗、关于页版本徽章）
+lang/
+  zh.json / en.json        界面语言文件（中文原文 → 译文），构建时内嵌进 exe
   app.js       前端逻辑（虚拟滚动、文件夹树、详情、设置、IPS/高级启动）
 assets/
   icon.ico / icon_128.rgba   程序图标
@@ -114,6 +121,7 @@ debug 构建与 release 一样是 Windows GUI 子系统，不弹控制台窗口�
 | --- | --- |
 | `<exe>\data\config.json` | 启动时（首次/配置变化）、保存设置、收藏/上次运行机台 |
 | `<exe>\data\mxui.db`（+ `-wal`/`-shm` 临时文件） | 导入机台/DAT、ROM 校验结果、收藏、游玩次数、好玩度 |
+| `<exe>\data\lang\zh.json`、`en.json` | 首次启动写出默认语言文件（已存在则不覆盖，可自行修改） |
 | `<exe>\data\WEB\` | WebView2 用户数据目录（缓存/GPU 缓存等，首次开窗自动生成） |
 | `<mame_dir>\mame.ini`（另备份 `mame.ini.mxui-rs.bak`） | 仅在设置 → MAME 选项里点「保存设置」时 |
 | `<mame_dir>\ipscache\roms\<romset>.zip`、`ipscache\cfg\` | 仅在应用 IPS 补丁时 |
@@ -126,6 +134,7 @@ SQLite 表：`machines`（机台一行一记录：名称/中英文名/年份/厂
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| GET | `/api/lang.js` | 当前界面语言字典（`window.__LANG = {code, dict}`） |
 | GET | `/api/state` | 全局状态：配置、构建号、机台数、进度、运行中进程、上次退出 |
 | GET | `/api/games?folder=&q=&mt=&rt=&ds=&ct=&me=&st=&chd=&sort=&asc=&offset=&limit=` | 分页查询（带 `total`） |
 | GET | `/api/game/{name}` | 机台详情（含 ROM/CHD/设备/显示/校验） |

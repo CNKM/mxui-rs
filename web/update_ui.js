@@ -34,21 +34,21 @@ function syncAboutBadge() {
   const btn = document.querySelector('#about-upd');
   if (!btn) return;
   const u = S.update;
-  if (!u) { btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true; return; }
+  if (!u) { btn.textContent = T('检测中…'); btn.className = 'upd-badge'; btn.disabled = true; return; }
   const st = u.status;
-  btn.title = st === 'error' ? ('检测失败：' + (u.error || '未知错误') + '（点击重试）') : '检查更新 / 立即更新';
+  btn.title = st === 'error' ? (T('检测失败：') + (u.error || T('未知错误')) + T('（点击重试）')) : T('检查更新 / 立即更新');
   if (st === 'downloading') {
-    btn.textContent = `更新中 ${updPct(u)}%`; btn.className = 'upd-badge busy'; btn.disabled = true;
+    btn.textContent = `${T('更新中')} ${updPct(u)}%`; btn.className = 'upd-badge busy'; btn.disabled = true;
   } else if (st === 'ready') {
-    btn.textContent = '正在重启…'; btn.className = 'upd-badge busy'; btn.disabled = true;
+    btn.textContent = T('正在重启…'); btn.className = 'upd-badge busy'; btn.disabled = true;
   } else if (u.available) {
-    btn.textContent = `有新版 v${u.latest} · 点击更新`; btn.className = 'upd-badge new'; btn.disabled = false;
+    btn.textContent = `${T('有新版 v')}${u.latest} ${T('· 点击更新')}`; btn.className = 'upd-badge new'; btn.disabled = false;
   } else if (st === 'checking' || st === 'idle') {
-    btn.textContent = '检测中…'; btn.className = 'upd-badge'; btn.disabled = true;
+    btn.textContent = T('检测中…'); btn.className = 'upd-badge'; btn.disabled = true;
   } else if (st === 'error') {
-    btn.textContent = '检测失败 · 重试'; btn.className = 'upd-badge err'; btn.disabled = false;
+    btn.textContent = T('检测失败 · 重试'); btn.className = 'upd-badge err'; btn.disabled = false;
   } else {
-    btn.textContent = '最新版本'; btn.className = 'upd-badge ok'; btn.disabled = false;
+    btn.textContent = T('最新版本'); btn.className = 'upd-badge ok'; btn.disabled = false;
   }
 }
 
@@ -57,16 +57,16 @@ function showUpdateModal(u, autostart = false) {
   const notes = (u.notes || '').trim();
   const short = notes.length > 2600 ? notes.slice(0, 2600) + '\n…' : notes;
   const html = `
-    <div class="modal-head"><h3>发现新版本 <span class="mono upd-ver">v${esc(u.latest || '')}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+    <div class="modal-head"><h3>${T('发现新版本')} <span class="mono upd-ver">v${esc(u.latest || '')}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
     <div class="modal-body upd-body">
-      <div class="upd-meta">当前 v${esc(u.current || '')} → 最新 v${esc(u.latest || '')}${u.published_at ? ` · ${esc(String(u.published_at).slice(0, 10))}` : ''}</div>
-      ${short ? `<div class="upd-notes">${esc(short)}</div>` : '<div class="upd-notes">修复问题并改进体验。</div>'}
-      <div class="upd-progress hidden" id="upd-progress"><div class="upd-bar"><i id="upd-fill"></i></div><span id="upd-pct">正在下载…</span></div>
+      <div class="upd-meta">${T('当前 v')}${esc(u.current || '')} ${T('→ 最新 v')}${esc(u.latest || '')}${u.published_at ? ` · ${esc(String(u.published_at).slice(0, 10))}` : ''}</div>
+      ${short ? `<div class="upd-notes">${esc(short)}</div>` : `<div class="upd-notes">${T('修复问题并改进体验。')}</div>`}
+      <div class="upd-progress hidden" id="upd-progress"><div class="upd-bar"><i id="upd-fill"></i></div><span id="upd-pct">${T('正在下载…')}</span></div>
     </div>
     <div class="modal-foot">
-      ${u.url ? `<button class="btn ghost" id="upd-page">打开发布页</button>` : ''}
-      <button class="btn ghost" id="upd-later">稍后</button>
-      ${u.asset_url ? '<button class="btn primary" id="upd-go">立即更新</button>' : ''}
+      ${u.url ? `<button class="btn ghost" id="upd-page">${T('打开发布页')}</button>` : ''}
+      <button class="btn ghost" id="upd-later">${T('稍后')}</button>
+      ${u.asset_url ? `<button class="btn primary" id="upd-go">${T('立即更新')}</button>` : ''}
     </div>`;
   const back = openModal(html, { cls: 'upd-modal', onClose: () => { if (updTimer) { clearInterval(updTimer); updTimer = null; } } });
   const q = (s) => back.querySelector(s);
@@ -82,9 +82,9 @@ function showUpdateModal(u, autostart = false) {
 async function beginUpdate(back) {
   const q = (s) => back.querySelector(s);
   const go = q('#upd-go');
-  if (go) { go.disabled = true; go.textContent = '正在下载…'; }
+  if (go) { go.disabled = true; go.textContent = T('正在下载…'); }
   try { await api('/api/update/apply', { method: 'POST' }); }
-  catch (e) { toast('更新失败', e.message, 'err'); if (go) { go.disabled = false; go.textContent = '立即更新'; } return; }
+  catch (e) { toast(T('更新失败'), e.message, 'err'); if (go) { go.disabled = false; go.textContent = T('立即更新'); } return; }
   const prog = q('#upd-progress'), fill = q('#upd-fill'), pct = q('#upd-pct');
   if (prog) prog.classList.remove('hidden');
   const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
@@ -97,15 +97,15 @@ async function beginUpdate(back) {
     if (s.status === 'downloading') {
       const p = updPct(s);
       if (fill) fill.style.width = p + '%';
-      if (pct) pct.textContent = s.asset_size > 0 ? `正在下载新版本… ${p}%（${mb(s.downloaded)} / ${mb(s.asset_size)}）` : `正在下载新版本… ${mb(s.downloaded)}`;
+      if (pct) pct.textContent = s.asset_size > 0 ? `${T('正在下载新版本…')} ${p}% (${mb(s.downloaded)} / ${mb(s.asset_size)})` : `${T('正在下载新版本…')} ${mb(s.downloaded)}`;
     } else if (s.status === 'ready') {
       if (fill) fill.style.width = '100%';
-      if (pct) pct.textContent = '下载完成，正在重启程序…';
-      if (go) go.textContent = '正在重启…';
+      if (pct) pct.textContent = T('下载完成，正在重启程序…');
+      if (go) go.textContent = T('正在重启…');
       clearInterval(updTimer); updTimer = null;
     } else if (s.status === 'error') {
-      if (pct) pct.textContent = '更新失败：' + (s.error || '未知错误');
-      if (go) { go.disabled = false; go.textContent = '重试'; }
+      if (pct) pct.textContent = T('更新失败：') + (s.error || T('未知错误'));
+      if (go) { go.disabled = false; go.textContent = T('重试'); }
       clearInterval(updTimer); updTimer = null;
     }
   }, 300);
@@ -117,8 +117,8 @@ async function aboutUpdateClick() {
   const u = S.update || {};
   if (u.available) { showUpdateModal(u, true); return; }
   if (u.status === 'downloading' || u.status === 'ready' || u.status === 'checking') return;
-  if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
-  try { S.update = await api('/api/update/check', { method: 'POST' }); } catch (e) { toast('检查更新失败', e.message, 'err'); }
+  if (btn) { btn.disabled = true; btn.textContent = T('检测中…'); }
+  try { S.update = await api('/api/update/check', { method: 'POST' }); } catch (e) { toast(T('检查更新失败'), e.message, 'err'); }
   syncAboutBadge();
   if (S.update && S.update.available) showUpdateModal(S.update, true);
 }

@@ -80,7 +80,7 @@ pub fn check_now(st: &Arc<AppState>) {
         Ok((200, _)) => {}
         Ok((code, _)) => {
             u.status = "error".into();
-            u.error = format!("更新源返回 HTTP {}", code);
+            u.error = crate::tr!("更新源返回 HTTP {}", code);
             return;
         }
         Err(e) => {
@@ -93,7 +93,7 @@ pub fn check_now(st: &Arc<AppState>) {
         Ok(v) => v,
         Err(e) => {
             u.status = "error".into();
-            u.error = format!("解析更新信息失败: {}", e);
+            u.error = crate::tr!("解析更新信息失败: {}", e);
             return;
         }
     };
@@ -136,10 +136,10 @@ pub fn spawn_apply(st: Arc<AppState>) -> Result<(), String> {
     {
         let u = st.update.lock().unwrap();
         if !u.available {
-            return Err("当前没有可用更新".into());
+            return Err(crate::i18n::t("当前没有可用更新").into());
         }
         if u.status == "downloading" || u.status == "ready" {
-            return Err("正在更新中".into());
+            return Err(crate::i18n::t("正在更新中").into());
         }
     }
     std::thread::spawn(move || {
@@ -162,10 +162,10 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
         (u.asset_url.clone(), u.asset_size)
     };
     if url.is_empty() {
-        return Err("发布页没有可下载的 mxui-rs.exe".into());
+        return Err(crate::i18n::t("发布页没有可下载的 mxui-rs.exe").into());
     }
-    let exe = std::env::current_exe().map_err(|e| format!("找不到程序自身路径: {}", e))?;
-    let dir = exe.parent().ok_or("程序路径异常")?.to_path_buf();
+    let exe = std::env::current_exe().map_err(|e| crate::tr!("找不到程序自身路径: {}", e))?;
+    let dir = exe.parent().ok_or(crate::i18n::t("程序路径异常"))?.to_path_buf();
     let newp = dir.join("mxui-rs.new.exe");
     let _ = std::fs::remove_file(&newp);
     if let Err(e) = download_asset(st, &url, &newp, size) {
@@ -175,7 +175,7 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
     let got = std::fs::metadata(&newp).map(|m| m.len()).unwrap_or(0);
     if got < 100_000 || (size > 0 && got != size) {
         let _ = std::fs::remove_file(&newp);
-        return Err(format!("下载不完整（{} / {} 字节）", got, size));
+        return Err(crate::tr!("下载不完整（{} / {} 字节）", got, size));
     }
     let mut head = [0u8; 2];
     {
@@ -186,7 +186,7 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
     }
     if &head != b"MZ" {
         let _ = std::fs::remove_file(&newp);
-        return Err("下载的文件不是可执行程序".into());
+        return Err(crate::i18n::t("下载的文件不是可执行程序").into());
     }
 
     // swap: renaming the running exe is allowed on Windows, then the new file takes its place
@@ -194,12 +194,12 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
     let _ = std::fs::remove_file(&old);
     std::fs::rename(&exe, &old).map_err(|e| {
         let _ = std::fs::remove_file(&newp);
-        format!("替换失败（请把程序放到可写目录后再试）: {}", e)
+        crate::tr!("替换失败（请把程序放到可写目录后再试）: {}", e)
     })?;
     if let Err(e) = std::fs::rename(&newp, &exe) {
         let _ = std::fs::rename(&old, &exe);
         let _ = std::fs::remove_file(&newp);
-        return Err(format!("替换失败: {}", e));
+        return Err(crate::tr!("替换失败: {}", e));
     }
     {
         let mut u = st.update.lock().unwrap();
@@ -231,7 +231,7 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
         cmd.creation_flags(0x0000_0008); // DETACHED_PROCESS
     }
     if let Err(e) = cmd.spawn() {
-        return Err(format!("新版本已就位，但自动重启失败，请手动重新打开: {}", e));
+        return Err(crate::tr!("新版本已就位，但自动重启失败，请手动重新打开: {}", e));
     }
     std::thread::sleep(Duration::from_millis(400));
     std::process::exit(0);
@@ -305,7 +305,7 @@ fn download_asset(
                         res?;
                         let want = end - start + 1;
                         if got != want {
-                            return Err(format!("分片不完整 {}/{}", got, want));
+                            return Err(crate::tr!("分片不完整 {}/{}", got, want));
                         }
                         Ok(got)
                     }));
@@ -326,7 +326,7 @@ fn download_asset(
                     match h.join() {
                         Ok(Ok(n)) => total += n,
                         Ok(Err(e)) => err = Some(e),
-                        Err(_) => err = Some("下载线程异常".into()),
+                        Err(_) => err = Some(crate::i18n::t("下载线程异常").into()),
                     }
                 }
                 if err.is_none() && total == size {
@@ -346,7 +346,7 @@ fn download_asset(
         u.threads = 1;
         u.downloaded = 0;
     }
-    let mut f = std::fs::File::create(newp).map_err(|e| format!("无法写入 {}: {}", newp.display(), e))?;
+    let mut f = std::fs::File::create(newp).map_err(|e| crate::tr!("无法写入 {}: {}", newp.display(), e))?;
     let mut total = 0u64;
     let mut last = std::time::Instant::now();
     let mut werr: Option<String> = None;
@@ -373,7 +373,7 @@ fn download_asset(
     }
     match res {
         Ok((200, _)) => Ok(total),
-        Ok((code, _)) => Err(format!("下载失败：HTTP {}", code)),
+        Ok((code, _)) => Err(crate::tr!("下载失败：HTTP {}", code)),
         Err(e) => Err(e),
     }
 }
@@ -398,7 +398,7 @@ fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> Result<(u3
         Err(direct) if wrote => Err(direct),
         Err(direct) => match http_get_via(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 8000, url, headers, sink) {
             Ok(v) => Ok(v),
-            Err(proxy) => Err(format!("{}（系统代理：{}）", direct, proxy)),
+            Err(proxy) => Err(crate::tr!("{}（系统代理：{}）", direct, proxy)),
         },
     }
 }
@@ -438,7 +438,7 @@ fn http_get_via(
             0,
         ));
         if session.0.is_null() {
-            return Err("初始化网络组件失败".into());
+            return Err(crate::i18n::t("初始化网络组件失败").into());
         }
         let _ = WinHttpSetTimeouts(session.0, connect_ms, connect_ms, 15000, 30000);
 
@@ -447,7 +447,7 @@ fn http_get_via(
         } else if let Some(r) = url.strip_prefix("http://") {
             (false, r)
         } else {
-            return Err("仅支持 http/https 地址".into());
+            return Err(crate::i18n::t("仅支持 http/https 地址").into());
         };
         let (hostport, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
@@ -462,7 +462,7 @@ fn http_get_via(
         let pathw = wide(path);
         let connect = Handle(WinHttpConnect(session.0, PCWSTR(hostw.as_ptr()), port, 0));
         if connect.0.is_null() {
-            return Err(format!("无法连接 {}", host));
+            return Err(crate::tr!("无法连接 {}", host));
         }
         let verbw = wide("GET");
         let req = Handle(WinHttpOpenRequest(
@@ -475,7 +475,7 @@ fn http_get_via(
             if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) },
         ));
         if req.0.is_null() {
-            return Err("创建请求失败".into());
+            return Err(crate::i18n::t("创建请求失败").into());
         }
         // follow redirects (github.com -> objects.githubusercontent.com)
         let pol = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS.to_le_bytes();
@@ -486,8 +486,8 @@ fn http_get_via(
         );
         let hw = wide(headers);
         WinHttpSendRequest(req.0, Some(&hw[..hw.len().saturating_sub(1)]), None, 0, 0, 0)
-            .map_err(|e| format!("请求发送失败: {}", e))?;
-        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|e| format!("等待响应失败: {}", e))?;
+            .map_err(|e| crate::tr!("请求发送失败: {}", e))?;
+        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(|e| crate::tr!("等待响应失败: {}", e))?;
 
         let mut status: u32 = 0;
         let mut slen: u32 = 4;
@@ -513,14 +513,14 @@ fn http_get_via(
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let mut avail: u32 = 0;
-            WinHttpQueryDataAvailable(req.0, &mut avail).map_err(|e| format!("读取响应失败: {}", e))?;
+            WinHttpQueryDataAvailable(req.0, &mut avail).map_err(|e| crate::tr!("读取响应失败: {}", e))?;
             if avail == 0 {
                 break;
             }
             let want = avail.min(buf.len() as u32);
             let mut got: u32 = 0;
             WinHttpReadData(req.0, buf.as_mut_ptr() as *mut core::ffi::c_void, want, &mut got)
-                .map_err(|e| format!("读取响应失败: {}", e))?;
+                .map_err(|e| crate::tr!("读取响应失败: {}", e))?;
             if got == 0 {
                 break;
             }
@@ -532,5 +532,5 @@ fn http_get_via(
 
 #[cfg(not(windows))]
 fn http_get(_url: &str, _headers: &str, _sink: &mut dyn FnMut(&[u8])) -> Result<(u32, u64), String> {
-    Err("自动更新仅支持 Windows".into())
+    Err(crate::i18n::t("自动更新仅支持 Windows").into())
 }

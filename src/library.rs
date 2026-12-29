@@ -60,7 +60,7 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
     let exe = cfg.mame_exe_path();
     let mame_dir = cfg.dir();
     if !exe.is_file() {
-        return Err(format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
+        return Err(crate::tr!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
     }
     set_progress(st, "listxml", 0, 0);
     let mut cmd = std::process::Command::new(&exe);
@@ -73,19 +73,19 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("无法启动 MAME（{}）：{}", exe.to_string_lossy(), e))?;
+    let mut child = cmd.spawn().map_err(|e| crate::tr!("无法启动 MAME（{}）：{}", exe.to_string_lossy(), e))?;
     let stdout = match child.stdout.take() {
         Some(s) => s,
         None => {
             let _ = child.kill();
-            return Err("无法读取 mame.exe -listxml 的输出".to_string());
+            return Err(crate::i18n::t("无法读取 mame.exe -listxml 的输出"));
         }
     };
     let cn = load_cn(&mame_dir);
-    let mut conn = st.db.conn().map_err(|e| format!("打开数据库失败：{}", e))?;
+    let mut conn = st.db.conn().map_err(|e| crate::tr!("打开数据库失败：{}", e))?;
     if let Err(e) = st.db.begin_replace(&conn) {
         let _ = child.kill();
-        return Err(format!("准备机台表失败：{}", e));
+        return Err(crate::tr!("准备机台表失败：{}", e));
     }
     const CHUNK: usize = 2000;
     let br = std::io::BufReader::with_capacity(1 << 20, stdout);
@@ -124,14 +124,14 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
     let status = child.wait();
     if let Some(e) = write_err {
         st.db.abort_replace(&conn);
-        return Err(format!("写入机台数据库失败：{}", e));
+        return Err(crate::tr!("写入机台数据库失败：{}", e));
     }
     let build = match parsed {
         Ok(b) => b,
         Err(e) => {
             st.db.abort_replace(&conn);
-            let code = status.ok().and_then(|s| s.code()).map(|c| format!("，退出码 {}", c)).unwrap_or_default();
-            return Err(format!("读取 MAME 机台列表失败（mame.exe -listxml{}）：{}", code, e));
+            let code = status.ok().and_then(|s| s.code()).map(|c| crate::tr!("，退出码 {}", c)).unwrap_or_default();
+            return Err(crate::tr!("读取 MAME 机台列表失败（mame.exe -listxml{}）：{}", code, e));
         }
     };
     // a clean XML stream is not enough: a non-zero exit code means MAME gave up mid-way, so
@@ -139,14 +139,14 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
     if let Ok(s) = &status {
         if !s.success() {
             st.db.abort_replace(&conn);
-            let code = s.code().map(|c| c.to_string()).unwrap_or_else(|| "未知".to_string());
-            return Err(format!("mame.exe -listxml 异常退出（退出码 {}），已放弃本次机台导入。", code));
+            let code = s.code().map(|c| c.to_string()).unwrap_or_else(|| crate::i18n::t("未知"));
+            return Err(crate::tr!("mame.exe -listxml 异常退出（退出码 {}），已放弃本次机台导入。", code));
         }
     }
     if !chunk.is_empty() {
         if let Err(e) = st.db.insert_machines_chunk(&mut conn, &chunk, &cn) {
             st.db.abort_replace(&conn);
-            return Err(format!("写入机台数据库失败：{}", e));
+            return Err(crate::tr!("写入机台数据库失败：{}", e));
         }
         written.set(written.get() + chunk.len());
         chunk.clear();
@@ -154,12 +154,12 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
     let total = written.get();
     if total == 0 {
         st.db.abort_replace(&conn);
-        return Err("mame.exe -listxml 没有返回任何机台；请确认选择的是 MAME 目录。".to_string());
+        return Err(crate::i18n::t("mame.exe -listxml 没有返回任何机台；请确认选择的是 MAME 目录。"));
     }
     let sig = file_sig(&exe);
     if let Err(e) = st.db.finish_replace(&mut conn, &build, &sig, total) {
         st.db.abort_replace(&conn);
-        return Err(format!("写入机台数据库失败：{}", e));
+        return Err(crate::tr!("写入机台数据库失败：{}", e));
     }
     set_progress(st, "idle", 0, 0);
     Ok(())
@@ -169,7 +169,7 @@ fn import_listxml_blocking(st: &AppState) -> Result<(), String> {
 fn note_fail(failed: &mut Option<String>, name: &str, r: Result<(), String>) {
     if let Err(e) = r {
         if failed.is_none() {
-            *failed = Some(format!("{} 导入失败：{}", name, e));
+            *failed = Some(crate::tr!("{} 导入失败：{}", name, e));
         }
     }
 }
@@ -298,7 +298,7 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
     set_progress(st, "dats", i, total_steps);
     // Chinese names: a missing / empty list must not wipe the names already stored
     if !cn.is_empty() {
-        note_fail(&mut failed, "中文名", st.db.import_cn(&cn));
+        note_fail(&mut failed, &crate::i18n::t("中文名"), st.db.import_cn(&cn));
     }
     i += 1;
     set_progress(st, "dats", i, total_steps);
@@ -310,7 +310,7 @@ fn import_dats_blocking(st: &AppState) -> Result<(), String> {
         }
         Some(e) => {
             set_progress(st, "idle", 0, 0);
-            Err(format!("DAT 资料导入失败：{}", e))
+            Err(crate::tr!("DAT 资料导入失败：{}", e))
         }
     }
 }
@@ -366,7 +366,7 @@ pub fn spawn_audit(st: Arc<AppState>) -> bool {
                 st2.db.set_meta("audit_sig", &sig);
                 set_progress(&st2, "idle", 0, 0);
             }
-            Err(e) => crate::state::set_audit_error(&st2, format!("校验 ROM 失败：{}", e)),
+            Err(e) => crate::state::set_audit_error(&st2, crate::tr!("校验 ROM 失败：{}", e)),
         }
         st2.auditing.store(false, Ordering::SeqCst);
     });
@@ -393,7 +393,7 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             let cfg = st2.cfg.read().unwrap().clone();
             let exe = cfg.mame_exe_path();
             if !exe.is_file() {
-                return Err(format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
+                return Err(crate::tr!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()));
             }
             let sig = file_sig(&exe);
             let have = st2.db.machine_count();
@@ -453,7 +453,7 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
                         if need_import {
                             st2.db.bulk_mode(false);
                         }
-                        return Err(format!("校验 ROM 失败：{}", e));
+                        return Err(crate::tr!("校验 ROM 失败：{}", e));
                     }
                 }
             }
@@ -472,7 +472,7 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
         match res {
             Ok(Ok(())) => {}
             Ok(Err(e)) => crate::state::set_error(&st, e),
-            Err(e) => crate::state::set_error(&st, format!("后台任务异常：{}", e)),
+            Err(e) => crate::state::set_error(&st, crate::tr!("后台任务异常：{}", e)),
         }
         st.busy.store(false, Ordering::SeqCst);
         if st.pending_rebuild.swap(false, Ordering::SeqCst) {

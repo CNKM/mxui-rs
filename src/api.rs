@@ -380,19 +380,19 @@ async fn api_audit(State(st): State<Arc<AppState>>) -> Response {
     if !exe.is_file() {
         return err_json(
             StatusCode::BAD_REQUEST,
-            format!("未找到 MAME 可执行文件：{}。请先在「设置 → 路径」里指定 MAME 目录。", exe.to_string_lossy()),
+            crate::tr!("未找到 MAME 可执行文件：{}。请先在「设置 → 路径」里指定 MAME 目录。", exe.to_string_lossy()),
         );
     }
     if st.busy.load(Ordering::Relaxed) {
-        return err_json(StatusCode::CONFLICT, "正在准备游戏库，请等建库完成后再校验 ROM。");
+        return err_json(StatusCode::CONFLICT, crate::i18n::t("正在准备游戏库，请等建库完成后再校验 ROM。"));
     }
     if st.auditing.load(Ordering::Relaxed) {
-        return err_json(StatusCode::CONFLICT, "正在校验 ROM，请稍候。");
+        return err_json(StatusCode::CONFLICT, crate::i18n::t("正在校验 ROM，请稍候。"));
     }
     // clear a previous failure right away so the audit dialog does not flash the old error
     crate::set_progress(&st, "roms-index", 0, 0);
     if !crate::spawn_audit(st.clone()) {
-        return err_json(StatusCode::CONFLICT, "正在校验 ROM，请稍候。");
+        return err_json(StatusCode::CONFLICT, crate::i18n::t("正在校验 ROM，请稍候。"));
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -403,7 +403,7 @@ async fn api_retry(State(st): State<Arc<AppState>>) -> Response {
     if !exe.is_file() {
         return err_json(
             StatusCode::BAD_REQUEST,
-            format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()),
+            crate::tr!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()),
         );
     }
     crate::set_progress(&st, "init", 0, 0);
@@ -488,7 +488,7 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
         if !exe.is_file() {
             return err_json(
                 StatusCode::BAD_REQUEST,
-                format!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()),
+                crate::tr!("未找到 MAME 可执行文件：{}。请选择包含 mame.exe 的目录。", exe.to_string_lossy()),
             );
         }
     }
@@ -500,6 +500,7 @@ async fn api_settings_set(State(st): State<Arc<AppState>>, Json(mut newcfg): Jso
         let mut c = st.cfg.write().unwrap();
         *c = newcfg.clone();
     }
+    crate::i18n::set_lang(&newcfg.lang);
     if path_changed {
         st.reset_mame_context();
         crate::ensure_data(st.clone(), false);
@@ -787,6 +788,14 @@ async fn api_open_url(Query(q): Query<OpenQuery>) -> Response {
 }
 
 
+async fn api_lang_js() -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(crate::i18n::lang_js()))
+        .unwrap()
+}
+
 async fn api_update(State(st): State<Arc<AppState>>) -> Response {
     let u = st.update.lock().unwrap().clone();
     match serde_json::to_value(&u) {
@@ -812,6 +821,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/static/{*path}", get(static_file))
+        .route("/api/lang.js", get(api_lang_js))
         .route("/api/state", get(api_state))
         .route("/api/games", get(api_games))
         .route("/api/game/{name}", get(api_game))

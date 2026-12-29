@@ -19,24 +19,24 @@
       <img class="brand-mark" src="/static/icon.png" alt="MXUI-RS">
       <div class="brand-text">
         <b>MXUI<span>·RS</span></b>
-        <small class="app-ver">v1.6.3</small>
+        <small class="app-ver">v1.7.0</small>
       </div>
     </div>
 
     <div class="top-actions">
-      <button class="icon-btn" id="btn-rail" title="收起左侧栏"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg></button>
-      <button class="chip-btn" id="btn-available" title="只看可运行（ROM 完整）"><span class="dot ok"></span>可运行</button>
-      <button class="chip-btn" id="btn-fav" title="收藏夹"><span class="star">★</span>收藏</button>
-      <div class="seg" id="view-seg" role="group" aria-label="视图">
-        <button data-view="list" title="列表视图"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-        <button data-view="grid" title="封面网格"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></button>
+      <button class="icon-btn" id="btn-rail" title="收起左侧栏" data-i18n-title><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg></button>
+      <button class="chip-btn" id="btn-available" title="只看可运行（ROM 完整）" data-i18n-title><span class="dot ok"></span><span data-i18n>可运行</span></button>
+      <button class="chip-btn" id="btn-fav" title="收藏夹" data-i18n-title><span class="star">★</span><span data-i18n>收藏</span></button>
+      <div class="seg" id="view-seg" role="group" aria-label="视图" data-i18n-aria>
+        <button data-view="list" title="列表视图" data-i18n-title><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <button data-view="grid" title="封面网格" data-i18n-title><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></button>
       </div>
-      <button class="icon-btn" id="btn-audit" title="重新校验 ROM">⟳</button>
-      <button class="icon-btn" id="btn-settings" title="设置">⚙</button>
+      <button class="icon-btn" id="btn-audit" title="重新校验 ROM" data-i18n-title>⟳</button>
+      <button class="icon-btn" id="btn-settings" title="设置" data-i18n-title>⚙</button>
       <div class="win-controls" id="win-controls">
-        <button class="win-btn" id="win-min" title="最小化"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
-        <button class="win-btn" id="win-max" title="最大化"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg></button>
-        <button class="win-btn close" id="win-close" title="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <button class="win-btn" id="win-min" title="最小化" data-i18n-title><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <button class="win-btn" id="win-max" title="最大化" data-i18n-title><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg></button>
+        <button class="win-btn close" id="win-close" title="关闭" data-i18n-title><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
     </div>
   </header>
@@ -54,19 +54,19 @@
         <div class="hero-art" id="hero-art"></div>
         <div class="hero-scrim"></div>
         <div class="hero-body">
-          <div class="hero-eyebrow">FEATURED · 随机精选</div>
-          <h1 class="hero-title" id="hero-title">正在载入…</h1>
+          <div class="hero-eyebrow" data-i18n>FEATURED · 随机精选</div>
+          <h1 class="hero-title" id="hero-title" data-i18n>正在载入…</h1>
           <div class="hero-sub" id="hero-sub"></div>
           <div class="hero-meta" id="hero-meta"></div>
           <div class="hero-actions">
-            <button class="btn primary big" id="hero-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>立即游玩</button>
-            <button class="btn ghost" id="hero-detail">查看详情</button>
-            <button class="btn ghost" id="hero-shuffle" title="从当前列表（跟随搜索与筛选）随机换一台"><svg viewBox="0 0 24 24" class="stroke" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3.6"/><circle cx="8.6" cy="8.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="8.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="8.6" cy="15.4" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="15.4" r="1.15" fill="currentColor" stroke="none"/></svg>换一个</button>
-            <div class="hero-rate" id="hero-rate" title="好玩度（-10 ~ 10，默认 0）：大拇指朝上 +1，朝下 -1；越高，随机精选越容易抽到它；越低越难抽到，可以为负数">
-              <span class="rate-label">好玩度</span>
-              <button class="rate-btn down" id="rate-down" title="不好玩（好玩度 -1，随机到的概率降低）"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg></button>
+            <button class="btn primary big" id="hero-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span data-i18n>立即游玩</span></button>
+            <button class="btn ghost" id="hero-detail" data-i18n>查看详情</button>
+            <button class="btn ghost" id="hero-shuffle" title="从当前列表（跟随搜索与筛选）随机换一台" data-i18n-title><svg viewBox="0 0 24 24" class="stroke" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3.6"/><circle cx="8.6" cy="8.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="8.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="8.6" cy="15.4" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="15.4" r="1.15" fill="currentColor" stroke="none"/></svg><span data-i18n>换一个</span></button>
+            <div class="hero-rate" id="hero-rate" title="好玩度（-10 ~ 10，默认 0）：大拇指朝上 +1，朝下 -1；越高，随机精选越容易抽到它；越低越难抽到，可以为负数" data-i18n-title>
+              <span class="rate-label" data-i18n>好玩度</span>
+              <button class="rate-btn down" id="rate-down" title="不好玩（好玩度 -1，随机到的概率降低）" data-i18n-title><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg></button>
               <b class="rate-score" id="rate-score">0</b>
-              <button class="rate-btn up" id="rate-up" title="好玩（好玩度 +1，随机到的概率提高）"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66-.23-.45-.52-.86-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg></button>
+              <button class="rate-btn up" id="rate-up" title="好玩（好玩度 +1，随机到的概率提高）" data-i18n-title><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66-.23-.45-.52-.86-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg></button>
             </div>
           </div>
         </div>
@@ -77,28 +77,28 @@
       <div class="list-col">
       <div class="list-bar" id="list-bar">
         <div class="list-tools">
-          <button type="button" class="cur-folder" id="cur-folder" title="当前分类"></button>
+          <button type="button" class="cur-folder" id="cur-folder" title="当前分类" data-i18n-title></button>
           <div class="select-wrap">
             <select id="sort">
-              <option value="desc">按名称排序</option>
-              <option value="localized">按中文名排序</option>
-              <option value="name">按 ROM 名排序</option>
-              <option value="year">按年份排序</option>
-              <option value="manufacturer">按厂商排序</option>
-              <option value="driver">按模拟状态排序</option>
-              <option value="roms">按 ROM 数量排序</option>
-              <option value="chd">按 CHD 数量排序</option>
-              <option value="players">按玩家人数排序</option>
-              <option value="source">按驱动来源排序</option>
-              <option value="plays">按游玩次数排序</option>
-              <option value="rating">按好玩度排序</option>
+              <option value="desc" data-i18n>按名称排序</option>
+              <option value="localized" data-i18n>按中文名排序</option>
+              <option value="name" data-i18n>按 ROM 名排序</option>
+              <option value="year" data-i18n>按年份排序</option>
+              <option value="manufacturer" data-i18n>按厂商排序</option>
+              <option value="driver" data-i18n>按模拟状态排序</option>
+              <option value="roms" data-i18n>按 ROM 数量排序</option>
+              <option value="chd" data-i18n>按 CHD 数量排序</option>
+              <option value="players" data-i18n>按玩家人数排序</option>
+              <option value="source" data-i18n>按驱动来源排序</option>
+              <option value="plays" data-i18n>按游玩次数排序</option>
+              <option value="rating" data-i18n>按好玩度排序</option>
             </select>
           </div>
           <div class="search-wrap">
             <svg viewBox="0 0 24 24" class="ico"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-            <input id="search" type="text" autocomplete="off" spellcheck="false" placeholder="搜索游戏名 / 中文名 / 拼音首字母 / 厂商…">
+            <input id="search" type="text" autocomplete="off" spellcheck="false" placeholder="搜索游戏名 / 中文名 / 拼音首字母 / 厂商…" data-i18n-ph>
             <kbd>/</kbd>
-            <button id="search-clear" class="search-clear" title="清空">×</button>
+            <button id="search-clear" class="search-clear" title="清空" data-i18n-title>×</button>
           </div>
         </div>
         <span id="result-info" class="result-info">—</span>
@@ -109,8 +109,8 @@
         <div id="list-items" class="list-items"></div>
         <div id="list-empty" class="list-empty hidden">
           <div class="empty-orb"></div>
-          <h3>没有符合条件的游戏</h3>
-          <p>试试清空搜索或调整左侧筛选条件</p>
+          <h3 data-i18n>没有符合条件的游戏</h3>
+          <p data-i18n>试试清空搜索或调整左侧筛选条件</p>
         </div>
       </div>
       </div>
@@ -120,8 +120,8 @@
         <div class="detail-empty-art">
           <svg viewBox="0 0 24 24"><path d="M7 6h10a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4h-2l-2-3h-4l-2 3H7a4 4 0 0 1-4-4v-4a4 4 0 0 1 4-4z"/><circle cx="8.5" cy="12" r="1.2"/><circle cx="15.5" cy="12" r="1.2"/></svg>
         </div>
-        <h3>选择一台机台</h3>
-        <p>从左侧列表点选游戏，查看截图、资料与 ROM 信息，双击或回车即可启动。</p>
+        <h3 data-i18n>选择一台机台</h3>
+        <p data-i18n>从左侧列表点选游戏，查看截图、资料与 ROM 信息，双击或回车即可启动。</p>
       </div>
       <div class="detail-inner hidden" id="detail-inner"></div>
       </aside>
@@ -132,11 +132,11 @@
   <footer class="statusbar glass">
     <div class="status-left">
       <span class="pulse-dot" id="status-dot"></span>
-      <span id="status-text">就绪</span>
+      <span id="status-text" data-i18n>就绪</span>
     </div>
     <div class="status-right">
       <span id="status-running"></span>
-      <button class="btn tiny danger hidden" id="btn-stop">■ 停止</button>
+      <button class="btn tiny danger hidden" id="btn-stop" data-i18n>■ 停止</button>
     </div>
   </footer>
 
@@ -144,6 +144,8 @@
   <div id="toast-root"></div>
   <div id="lightbox" class="lightbox hidden"><img id="lightbox-img" alt=""><button class="lightbox-close" id="lightbox-close">×</button></div>
 </div>
+<script src="/api/lang.js"></script>
+<script src="/static/i18n.js"></script>
 <script src="/static/ini_meta.js"></script>
 <script src="/static/ui_kit.js"></script>
 <script src="/static/ini_tab.js"></script>

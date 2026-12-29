@@ -108,6 +108,9 @@ impl Config {
         if self.view != "grid" {
             self.view = "list".to_string();
         }
+        if self.lang != "en" {
+            self.lang = "zh".to_string();
+        }
     }
 }
 

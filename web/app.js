@@ -129,12 +129,12 @@ function setStatus(text, kind = 'ok') {
 }
 
 const STAGE_LABEL = {
-  init: '正在初始化数据库',
-  listxml: '正在读取 MAME 机台列表 (-listxml)',
-  'db-import': '正在写入 SQLite 数据库',
-  dats: '正在导入 DAT 资料',
-  'roms-index': '正在索引 ROM 压缩包',
-  audit: '正在校验 ROM',
+  init: T('正在初始化数据库'),
+  listxml: T('正在读取 MAME 机台列表 (-listxml)'),
+  'db-import': T('正在写入 SQLite 数据库'),
+  dats: T('正在导入 DAT 资料'),
+  'roms-index': T('正在索引 ROM 压缩包'),
+  audit: T('正在校验 ROM'),
 };
 
 /* ---------------- state poll ---------------- */
@@ -153,19 +153,19 @@ async function pollState() {
     // progress / status (the progress bar lives in the 校验 ROM popup, not in the footer)
     const prog = st.progress || {};
     if (!st.mame_exe_exists) {
-      setStatus('未找到 MAME，请打开设置', 'err');
+      setStatus(T('未找到 MAME，请打开设置'), 'err');
     } else if (prog.stage === 'error' || prog.stage === 'audit-error') {
-      setStatus('出错：' + String(prog.msg || '未知错误').split('\n')[0].slice(0, 60), 'err');
+      setStatus(T('出错：') + String(prog.msg || T('未知错误')).split('\n')[0].slice(0, 60), 'err');
     } else if (prog.stage && prog.stage !== 'idle') {
       setStatus(STAGE_LABEL[prog.stage] || prog.stage, 'busy');
     } else if (!st.running) {
-      setStatus(st.machine_count > 0 ? '就绪' : '准备中…', st.machine_count > 0 ? 'ok' : 'busy');
+      setStatus(st.machine_count > 0 ? T('就绪') : T('准备中…'), st.machine_count > 0 ? 'ok' : 'busy');
     }
     // surface a background failure once (the boot overlay shows the details itself while visible)
     if (prog.stage === 'error') {
       if (prog.msg !== lastErrMsg) {
         lastErrMsg = prog.msg || '';
-        if (!document.querySelector('#boot-modal')) toast('出错', String(prog.msg || '未知错误'), 'err');
+        if (!document.querySelector('#boot-modal')) toast(T('出错'), String(prog.msg || T('未知错误')), 'err');
       }
     } else {
       lastErrMsg = '';
@@ -178,7 +178,7 @@ async function pollState() {
     const runEl = $('#status-running');
     const stopBtn = $('#btn-stop');
     if (r) {
-      runEl.innerHTML = `<span class="run-pill"><span class="dot ok"></span>运行中 · ${esc(r.name)}</span>`;
+      runEl.innerHTML = `<span class="run-pill"><span class="dot ok"></span>${T('运行中 ·')} ${esc(r.name)}</span>`;
       stopBtn.classList.remove('hidden');
       S.running = r;
     } else {
@@ -191,8 +191,8 @@ async function pollState() {
     if (st.last_exit && st.last_exit.at !== S.lastExitAt) {
       if (S.lastExitAt !== 0 || !first) {
         const le = st.last_exit;
-        if (le.code === 0) toast(`已退出：${le.name}`, '进程正常结束', 'ok');
-        else toast(`进程退出（代码 ${le.code}）：${le.name}`, (le.stderr || le.stdout || '').slice(-500), 'err');
+        if (le.code === 0) toast(T('已退出：{name}', { name: le.name }), T('进程正常结束'), 'ok');
+        else toast(T('进程退出（代码 {code}）：{name}', { code: le.code, name: le.name }), (le.stderr || le.stdout || '').slice(-500), 'err');
       }
       S.lastExitAt = st.last_exit.at;
     }
@@ -200,7 +200,7 @@ async function pollState() {
     // counts changed (import / audit finished)
     if (st.machine_count !== lastCount) {
       lastCount = st.machine_count;
-      $('#rail-count').textContent = fmtNum(st.machine_count) + ' 台';
+      $('#rail-count').textContent = fmtNum(st.machine_count) + T(' 台');
       $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
       if (!first) { await loadFolders(); reloadList(); }
     }
@@ -212,13 +212,13 @@ async function pollState() {
     if (st.audit_at && S.auditAt !== undefined && st.audit_at !== S.auditAt) {
       const sm = st.audit_summary;
       if (sm && !auditUi.open) {
-        toast('ROM 校验完成', `可运行 ${fmtNum(sm.available)} 台 / ${fmtNum(sm.machines)} 台 · ROM 完整 ${fmtNum(sm.roms_good)}/${fmtNum(sm.roms_total)} · 缺 ROM ${fmtNum(sm.missing)} 台 · 坏 ROM ${fmtNum(sm.bad)} 台`, 'ok');
+        toast(T('ROM 校验完成'), `${T('可运行')} ${fmtNum(sm.available)} ${T('台 /')} ${fmtNum(sm.machines)} ${T('台 · ROM 完整')} ${fmtNum(sm.roms_good)}/${fmtNum(sm.roms_total)} ${T('· 缺 ROM')} ${fmtNum(sm.missing)} ${T('台 · 坏 ROM')} ${fmtNum(sm.bad)} ${T('台')}`, 'ok');
       }
       await loadFolders(); reloadList(); loadHero();
     }
     if (st.audit_at) S.auditAt = st.audit_at;
     if (first) {
-      $('#rail-count').textContent = fmtNum(st.machine_count) + ' 台';
+      $('#rail-count').textContent = fmtNum(st.machine_count) + T(' 台');
       $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
     }
     if (document.querySelector('#about-upd')) {
@@ -226,7 +226,7 @@ async function pollState() {
       syncAboutBadge();
     }
   } catch (e) {
-    setStatus('无法连接后端', 'err');
+    setStatus(T('无法连接后端'), 'err');
   } finally {
     pollTimer = setTimeout(pollState, S.running || S.busy ? 900 : 2500);
   }
@@ -246,7 +246,7 @@ function applyRailState(collapsed) {
   const rb = $('#btn-rail');
   if (rb) {
     rb.classList.toggle('active', !collapsed);
-    rb.title = collapsed ? '展开左侧栏' : '收起左侧栏';
+    rb.title = collapsed ? T('展开左侧栏') : T('收起左侧栏');
     rb.setAttribute('aria-pressed', String(!collapsed));
   }
   renderCurFolder(); // the chip's hint depends on whether the rail is visible
@@ -270,7 +270,7 @@ async function persistSetting(patch) {
     const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, cur, patch)) });
     if (r && r.ok && S.cfg) Object.assign(S.cfg, patch);
     return !!(r && r.ok);
-  } catch (e) { toast('保存失败', e.message, 'err'); return false; }
+  } catch (e) { toast(T('保存失败'), e.message, 'err'); return false; }
 }
 async function toggleRail() {
   const lay = $('#layout');
@@ -284,7 +284,7 @@ async function toggleRail() {
     const cfg = await (await fetch('/api/settings')).json();
     cfg.rail_collapsed = collapsed;
     await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) });
-  } catch (e) { toast('保存失败', e.message, 'err'); }
+  } catch (e) { toast(T('保存失败'), e.message, 'err'); }
 }
 
 /* ---------------- folders / rail ---------------- */
@@ -298,7 +298,8 @@ async function loadFolders() {
   } catch (e) { /* ignore */ }
 }
 
-function L(zh) { return zh; } // interface is Chinese only (the old language option was removed)
+// pick the label for the current interface language (used for the bilingual folder tree)
+function L(zh, en) { return window.LANG_CODE === 'en' && en ? en : zh; }
 
 /* rail icons: inline SVG with one stroke weight; leaves get semantic icons (no triangles),
    expandable groups get only a chevron caret */
@@ -317,8 +318,8 @@ function railIcon(id) {
 function renderRail() {
   const tree = $('#rail-tree');
   const q = S.railQuery.trim().toLowerCase();
-  let html = `<div class="rail-search"><input id="rail-q" placeholder="${L('筛选分类…', 'Filter…')}" value="${esc(S.railQuery)}"></div>`;
-  html += `<div class="rail-label">${L('游戏库', 'Library')}</div>`;
+  let html = `<div class="rail-search"><input id="rail-q" placeholder="${L(T('筛选分类…'), 'Filter…')}" value="${esc(S.railQuery)}"></div>`;
+  html += `<div class="rail-label">${L(T('游戏库'), 'Library')}</div>`;
   for (const f of S.folders) {
     if (f.children) {
       if (q && !f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)) && !(f.zh + f.en).toLowerCase().includes(q)) continue;
@@ -335,7 +336,7 @@ function renderRail() {
         html += `<button class="rail-item ${S.folder === c.id ? 'active' : ''}" data-folder="${esc(c.id)}" title="${esc(c.id)}"><span class="ri-name">${esc(L(c.zh, c.en))}</span><span class="ri-count">${fmtNum(c.count)}</span></button>`;
       }
       if (!showAll && kids.length > limit) {
-        html += `<button class="rail-more" data-more="${esc(f.id)}">+ ${kids.length - limit} ${L('更多', 'more')}</button>`;
+        html += `<button class="rail-more" data-more="${esc(f.id)}">+ ${kids.length - limit} ${L(T('更多'), 'more')}</button>`;
       }
       html += `</div></div>`;
     } else {
@@ -395,11 +396,11 @@ function findFolder(id) {
 
 // "当前分类" shown in the list bar (before the sort dropdown): the list and the search box
 // only work inside the selected folder, which is invisible once the left rail is collapsed.
-const FOLDER_FALLBACK = { all: '全部游戏', favorite: '收藏夹', available: '可运行 (ROM 完整)', unavailable: '缺少 ROM' };
+const FOLDER_FALLBACK = { all: T('全部游戏'), favorite: T('收藏夹'), available: T('可运行 (ROM 完整)'), unavailable: T('缺少 ROM') };
 function folderPath(id) {
   for (const f of S.folders) {
-    if (f.id === id) return [f.zh || f.id];
-    if (f.children) for (const c of f.children) if (c.id === id) return [f.zh || f.id, c.zh || c.id];
+    if (f.id === id) return [L(f.zh || f.id, f.en || f.id)];
+    if (f.children) for (const c of f.children) if (c.id === id) return [L(f.zh || f.id, f.en || f.id), L(c.zh || c.id, c.en || c.id)];
   }
   return [FOLDER_FALLBACK[id] || id];
 }
@@ -408,10 +409,10 @@ function renderCurFolder() {
   if (!el) return;
   const path = folderPath(S.folder);
   const text = path.join(' · ');
-  el.innerHTML = `<span class="cf-k">分类</span><span class="cf-v">${esc(text)}</span>`;
+  el.innerHTML = `<span class="cf-k">${T('分类')}</span><span class="cf-v">${esc(text)}</span>`;
   el.classList.toggle('is-all', S.folder === 'all');
   const collapsed = $('#layout').classList.contains('rail-collapsed');
-  el.title = collapsed ? `当前分类：${text}（点击展开左侧分类列表）` : `当前分类：${text}`;
+  el.title = collapsed ? `${T('当前分类：')}${text}${T('（点击展开左侧分类列表）')}` : `${T('当前分类：')}${text}`;
 }
 
 /* ---------------- filters chips ---------------- */
@@ -419,19 +420,19 @@ function activeFilterChips() {
   const chips = [];
   const f = S.filters;
   if (f.mt !== 15) {
-    const names = [f.mt & 1 ? '街机' : '', f.mt & 2 ? '家用机' : '', f.mt & 4 ? '系统' : '', f.mt & 8 ? '设备' : ''].filter(Boolean);
-    chips.push({ key: 'mt', text: '类型：' + (names.join(' / ') || '无'), reset: { mt: 15 }, warn: false });
+    const names = [f.mt & 1 ? T('街机') : '', f.mt & 2 ? T('家用机') : '', f.mt & 4 ? T('系统') : '', f.mt & 8 ? T('设备') : ''].filter(Boolean);
+    chips.push({ key: 'mt', text: T('类型：') + (names.join(' / ') || T('无')), reset: { mt: 15 }, warn: false });
   }
-  if (f.rt !== 3) chips.push({ key: 'rt', text: f.rt === 1 ? '仅可运行' : '仅不可运行', reset: { rt: 3 } });
+  if (f.rt !== 3) chips.push({ key: 'rt', text: f.rt === 1 ? T('仅可运行') : T('仅不可运行'), reset: { rt: 3 } });
   if (f.ds !== 7) {
     const n = [f.ds & 1 ? 'Good' : '', f.ds & 2 ? 'Imperfect' : '', f.ds & 4 ? 'Preliminary' : ''].filter(Boolean);
-    chips.push({ key: 'ds', text: '模拟：' + (n.join('/') || '无'), reset: { ds: 7 } });
+    chips.push({ key: 'ds', text: T('模拟：') + (n.join('/') || T('无')), reset: { ds: 7 } });
   }
-  if (f.ct !== 3) chips.push({ key: 'ct', text: f.ct === 1 ? '仅原版' : '仅克隆', reset: { ct: 3 } });
-  if (f.me !== 3) chips.push({ key: 'me', text: f.me === 1 ? '仅机械机台' : '仅非机械', reset: { me: 3 } });
-  if (f.st !== 3) chips.push({ key: 'st', text: f.st === 1 ? '仅含采样' : '仅无采样', reset: { st: 3 } });
-  if (f.chd !== 3) chips.push({ key: 'chd', text: f.chd === 1 ? '仅含 CHD' : '仅无 CHD', reset: { chd: 3 } });
-  if (S.q.trim()) chips.push({ key: 'q', text: '搜索：' + S.q.trim(), reset: { q: '' } });
+  if (f.ct !== 3) chips.push({ key: 'ct', text: f.ct === 1 ? T('仅原版') : T('仅克隆'), reset: { ct: 3 } });
+  if (f.me !== 3) chips.push({ key: 'me', text: f.me === 1 ? T('仅机械机台') : T('仅非机械'), reset: { me: 3 } });
+  if (f.st !== 3) chips.push({ key: 'st', text: f.st === 1 ? T('仅含采样') : T('仅无采样'), reset: { st: 3 } });
+  if (f.chd !== 3) chips.push({ key: 'chd', text: f.chd === 1 ? T('仅含 CHD') : T('仅无 CHD'), reset: { chd: 3 } });
+  if (S.q.trim()) chips.push({ key: 'q', text: T('搜索：') + S.q.trim(), reset: { q: '' } });
   return chips;
 }
 
@@ -496,7 +497,7 @@ function syncFavStar(name) {
     if (el.dataset.name !== name) return;
     el.querySelectorAll('.fav-btn').forEach((b) => {
       b.classList.toggle('on', on);
-      b.title = on ? '取消收藏' : '收藏';
+      b.title = on ? T('取消收藏') : T('收藏');
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   });
@@ -531,7 +532,7 @@ async function fetchChunk(ci, gen) {
     renderVisible();
     if (jumpFirstOnLoad) { jumpFirstOnLoad = false; selectFirstResult(); }
   } catch (e) {
-    if (gen === listGen) toast('加载列表失败', e.message, 'err');
+    if (gen === listGen) toast(T('加载列表失败'), e.message, 'err');
   } finally {
     // the marker belongs to the generation that issued the request: a stale response must not
     // clear the marker of the request that replaced it
@@ -545,9 +546,9 @@ async function fetchChunk(ci, gen) {
 function updateResultInfo() {
   const el = $('#result-info');
   if (!el) return;
-  if (S.total == null) { el.textContent = '载入中…'; return; }
+  if (S.total == null) { el.textContent = T('载入中…'); return; }
   const shown = S.cache.size;
-  el.textContent = `${fmtNum(S.total)} 个结果`;
+  el.textContent = `${fmtNum(S.total)} ${T('个结果')}`;
   const empty = S.total === 0 && S.cache.size === 0 && !S.pending.size;
   $('#list-empty').classList.toggle('hidden', !empty);
 }
@@ -581,50 +582,50 @@ function driverDot(ds) {
 function romBadge(r) {
   const good = r.rg, total = r.r0, bad = r.rb;
   const missing = Math.max(0, total - good - bad);
-  if (!r.au) return `<span class="badge" title="未校验">ROM ?/${total}</span>`;
-  if (bad === 0 && missing === 0) return `<span class="badge ok" title="ROM 完整">ROM ${good}/${total}</span>`;
-  if (bad > 0) return `<span class="badge bad" title="CRC 不匹配 ${bad}">ROM ${good}/${total} ⚠${bad}</span>`;
-  return `<span class="badge warn" title="缺少 ${missing} 个">ROM ${good}/${total}</span>`;
+  if (!r.au) return `<span class="badge" title="${T('未校验')}">ROM ?/${total}</span>`;
+  if (bad === 0 && missing === 0) return `<span class="badge ok" title="${T('ROM 完整')}">ROM ${good}/${total}</span>`;
+  if (bad > 0) return `<span class="badge bad" title="${T('CRC 不匹配')} ${bad}">ROM ${good}/${total} ⚠${bad}</span>`;
+  return `<span class="badge warn" title="${T('缺少')} ${missing} ${T('个')}">ROM ${good}/${total}</span>`;
 }
 
-const MTYPE_NAME = ['街机', '家用机', '系统', '设备'];
+const MTYPE_NAME = [T('街机'), T('家用机'), T('系统'), T('设备')];
 const MTYPE_CLS = ['arcade', 'console', 'system', 'device'];
 function rowHtml(i, r) {
   const loc = r.l || '';
   const title = loc || r.d;
   const sub = loc ? r.d : '';
   const favOn = S.favSet.has(r.n);
-  const fav = `<button class="fav-btn${favOn ? ' on' : ''}" title="${favOn ? '取消收藏' : '收藏'}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
+  const fav = `<button class="fav-btn${favOn ? ' on' : ''}" title="${favOn ? T('取消收藏') : T('收藏')}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
   const ico = `<div class="row-ico"><img loading="lazy" src="/api/art/icon/${encodeURIComponent(r.n)}" onerror="this.parentNode.innerHTML='<span class=&quot;fallback&quot;>${esc((r.n || '?')[0])}</span>'"></div>`;
   const mt = Number(r.mt) || 0;
   const res = r.w > 0 && r.h > 0
-    ? `<span class="chip" title="显示分辨率 / 刷新率">${r.w}×${r.h}${r.f > 0 ? ' @ ' + (Math.round(r.f * 100) / 100) + 'Hz' : ''}</span>`
+    ? `<span class="chip" title="${T('显示分辨率 / 刷新率')}">${r.w}×${r.h}${r.f > 0 ? ' @ ' + (Math.round(r.f * 100) / 100) + 'Hz' : ''}</span>`
     : '';
-  const src = r.s ? `<span class="chip" title="驱动来源 ${esc(r.s)}">${esc(String(r.s).replace(/^.*\//, ''))}</span>` : '';
-  const sv = r.sv ? '<span class="chip ok" title="支持即时存档">即时存档</span>' : '';
-  const norun = r.run ? '' : '<span class="chip bad" title="驱动标记为不可运行">不可运行</span>';
+  const src = r.s ? `<span class="chip" title="${T('驱动来源')} ${esc(r.s)}">${esc(String(r.s).replace(/^.*\//, ''))}</span>` : '';
+  const sv = r.sv ? `<span class="chip ok" title="${T('支持即时存档')}">${T('即时存档')}</span>` : '';
+  const norun = r.run ? '' : `<span class="chip bad" title="${T('驱动标记为不可运行')}">${T('不可运行')}</span>`;
   return `<div class="row ${S.selected === r.n && !searchFocused() ? 'sel' : ''} ${r.c ? 'cloned' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="top:${i * ROW_H}px">
     ${ico}
     <div class="row-main">
       <div class="row-title"><span class="t">${esc(title)}</span><span class="sub">${esc(sub)}</span></div>
       <div class="row-meta">
         <span class="rn">${esc(r.n)}</span>
-        <span class="tag ${MTYPE_CLS[mt] || 'arcade'}">${MTYPE_NAME[mt] || '街机'}</span>
+        <span class="tag ${MTYPE_CLS[mt] || 'arcade'}">${MTYPE_NAME[mt] || T('街机')}</span>
         <span>${esc(r.y || '----')}</span>
         <span class="mfr">${esc(r.m || '')}</span>
-        ${r.c ? `<span>克隆自 ${esc(r.c)}</span>` : ''}
+        ${r.c ? `<span>${T('克隆自')} ${esc(r.c)}</span>` : ''}
       </div>
       <div class="row-tags">${res}${src}${sv}${norun}</div>
     </div>
     <div class="row-badges">
       ${fav}
-      ${r.pc > 0 ? `<span class="badge" title="已游玩 ${r.pc} 次">已玩 ${r.pc}</span>` : ''}
-      ${r.rv && r.rt !== 0 ? `<span class="badge rate ${r.rt > 0 ? 'ok' : 'bad'}" title="好玩度 ${r.rt}（-10 ~ 10）">好玩度 ${r.rt}</span>` : ''}
+      ${r.pc > 0 ? `<span class="badge" title="${T('已游玩 {n} 次', { n: r.pc })}">${T('已玩')} ${r.pc}</span>` : ''}
+      ${r.rv && r.rt !== 0 ? `<span class="badge rate ${r.rt > 0 ? 'ok' : 'bad'}" title="${T('好玩度 {n}（-10 ~ 10）', { n: r.rt })}">${T('好玩度')} ${r.rt}</span>` : ''}
       ${driverDot(r.ds)}
       ${romBadge(r)}
       ${r.c0 > 0 ? `<span class="badge ${r.cg >= r.c0 ? 'ok' : 'warn'}" title="CHD">CHD ${r.cg}/${r.c0}</span>` : ''}
-      ${r.hs ? `<span class="badge accent" title="含采样音效">SMP</span>` : ''}
-      ${r.p > 0 ? `<span class="badge" title="玩家人数">${r.p}P</span>` : ''}
+      ${r.hs ? `<span class="badge accent" title="${T('含采样音效')}">SMP</span>` : ''}
+      ${r.p > 0 ? `<span class="badge" title="${T('玩家人数')}">${r.p}P</span>` : ''}
     </div>
   </div>`;
 }
@@ -634,7 +635,7 @@ function gridCardHtml(i, r, width) {
   const title = loc || r.d;
   const sub = loc ? r.d : (r.m || '');
   const favOn = S.favSet.has(r.n);
-  const fav = `<button class="fav-btn g-fav${favOn ? ' on' : ''}" title="${favOn ? '取消收藏' : '收藏'}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
+  const fav = `<button class="fav-btn g-fav${favOn ? ' on' : ''}" title="${favOn ? T('取消收藏') : T('收藏')}" aria-pressed="${favOn}" tabindex="-1">★</button>`;
   return `<div class="gcard ${S.selected === r.n && !searchFocused() ? 'sel' : ''}" data-i="${i}" data-name="${esc(r.n)}" style="width:${width}px">
     ${fav}
     <div class="gcard-art">
@@ -815,12 +816,12 @@ async function selectMachine(name) {
     renderDetail();
   } catch (e) {
     if (seq !== selectSeq) return;
-    $('#detail-inner').innerHTML = `<div style="padding:24px;color:var(--txt-2)">加载失败：${esc(e.message)}</div>`;
+    $('#detail-inner').innerHTML = `<div style="padding:24px;color:var(--txt-2)">${T('加载失败：')}${esc(e.message)}</div>`;
   }
 }
 
 const DRIVER_NAMES = ['Good', 'Imperfect', 'Preliminary'];
-const MTYPE_NAMES = ['街机', '家用机', '系统', '设备'];
+const MTYPE_NAMES = [T('街机'), T('家用机'), T('系统'), T('设备')];
 
 function statusChip(ds) {
   if (ds === 0) return '<span class="meta-chip ok">● Good</span>';
@@ -844,8 +845,8 @@ function renderDetail() {
   <div class="d-hero">
     <img src="/api/art/title/${encodeURIComponent(d.name)}" onerror="this.onerror=null;this.src='/api/art/snap/${encodeURIComponent(d.name)}';this.onerror=function(){this.style.display='none'}">
     <div class="d-scrim"></div>
-    <button class="d-fav ${fav}" id="d-fav" title="收藏 / 取消收藏">★</button>
-    <button class="d-close" id="d-close" title="关闭">×</button>
+    <button class="d-fav ${fav}" id="d-fav" title="${T('收藏 / 取消收藏')}">★</button>
+    <button class="d-close" id="d-close" title="${T('关闭')}">×</button>
   </div>
   <div class="d-head">
     <div class="d-title">${esc(title)}</div>
@@ -853,25 +854,25 @@ function renderDetail() {
     <div class="d-meta">
       ${statusChip(d.drv_status)}
       <span class="meta-chip"><b>${esc(d.year || '----')}</b></span>
-      <span class="meta-chip">${esc(d.manufacturer || '未知厂商')}</span>
+      <span class="meta-chip">${esc(d.manufacturer || T('未知厂商'))}</span>
       <span class="meta-chip accent">${MTYPE_NAMES[d.mtype] ?? '—'}</span>
-      ${a.available ? '<span class="meta-chip ok">✓ 可运行</span>' : '<span class="meta-chip bad">✕ ROM 不完整</span>'}
-      ${d.savestate >= 1 ? '<span class="meta-chip">存档 ✓</span>' : ''}
+      ${a.available ? `<span class="meta-chip ok">${T('✓ 可运行')}</span>` : `<span class="meta-chip bad">${T('✕ ROM 不完整')}</span>`}
+      ${d.savestate >= 1 ? `<span class="meta-chip">${T('存档 ✓')}</span>` : ''}
     </div>
   </div>
   <div class="d-actions">
-    <button class="btn primary" id="d-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>${L('开始游戏', 'Play')}</button>
-    <button class="btn ghost icon-only" id="d-adv" title="高级启动（存档/录像/参数）">⚙</button>
-    <button class="btn ghost icon-only" id="d-ips" title="IPS 补丁">✦</button>
-    <div class="hero-rate d-rate" id="d-rate" title="好玩度（-10 ~ 10，默认 0）：大拇指朝上 +1，朝下 -1；越高，随机精选越容易抽到它；越低越难抽到，可以为负数">
-      <span class="rate-label">好玩度</span>
-      <button class="rate-btn down" id="d-rate-down" title="不好玩（好玩度 -1，随机到的概率降低）"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg></button>
+    <button class="btn primary" id="d-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>${L(T('开始游戏'), 'Play')}</button>
+    <button class="btn ghost icon-only" id="d-adv" title="${T('高级启动（存档/录像/参数）')}">⚙</button>
+    <button class="btn ghost icon-only" id="d-ips" title="${T('IPS 补丁')}">✦</button>
+    <div class="hero-rate d-rate" id="d-rate" title="${T('好玩度（-10 ~ 10，默认 0）：大拇指朝上 +1，朝下 -1；越高，随机精选越容易抽到它；越低越难抽到，可以为负数')}">
+      <span class="rate-label">${T('好玩度')}</span>
+      <button class="rate-btn down" id="d-rate-down" title="${T('不好玩（好玩度 -1，随机到的概率降低）')}"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg></button>
       <b class="rate-score" id="d-rate-score">0</b>
-      <button class="rate-btn up" id="d-rate-up" title="好玩（好玩度 +1，随机到的概率提高）"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66-.23-.45-.52-.86-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg></button>
+      <button class="rate-btn up" id="d-rate-up" title="${T('好玩（好玩度 +1，随机到的概率提高）')}"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M2 20h2c.55 0 1-.45 1-1v-9c0-.55-.45-1-1-1H2v11zm19.83-7.12c.11-.25.17-.52.17-.8V11c0-1.1-.9-2-2-2h-5.5l.92-4.65c.05-.22.02-.46-.08-.66-.23-.45-.52-.86-.88-1.22L14 2 7.59 8.41C7.21 8.79 7 9.3 7 9.83v7.84C7 18.95 8.05 20 9.34 20h8.11c.7 0 1.36-.37 1.72-.97l2.66-6.15z"/></svg></button>
     </div>
   </div>
   <div class="d-tabs">
-    ${tabBtn('art', '图集')}${tabBtn('overview', '概览')}${tabBtn('info', '资料')}${tabBtn('roms', 'ROM')}${tabBtn('details', '详情')}
+    ${tabBtn('art', T('图集'))}${tabBtn('overview', T('概览'))}${tabBtn('info', T('资料'))}${tabBtn('roms', 'ROM')}${tabBtn('details', T('详情'))}
   </div>
   <div class="d-body" id="d-body"></div>`;
 
@@ -904,26 +905,26 @@ function renderDetailBody() {
     const history = info.history || '';
     const mi = info.mameinfo || '';
     let html = `<div class="tiles">
-      <div class="tile ${a.available ? 'ok' : 'bad'}"><div class="k">ROM 状态</div><div class="v">${a.roms_good}/${a.roms_total} <small>${a.roms_bad ? '· 坏 ' + a.roms_bad : ''}${a.audited ? '' : '· 未校验'}</small></div></div>
-      <div class="tile ${a.chds_total ? (a.chds_good >= a.chds_total ? 'ok' : 'warn') : ''}"><div class="k">CHD 硬盘</div><div class="v">${a.chds_total ? `${a.chds_good}/${a.chds_total}` : '—'} <small>${a.chds_total ? '' : '无'}</small></div></div>
-      <div class="tile"><div class="k">玩家 / 声道</div><div class="v">${d.players || '—'}P <small>· ${d.channels || 0} ch</small></div></div>
-      <div class="tile"><div class="k">显示</div><div class="v">${disp ? `${disp.width}×${disp.height}` : '—'} <small>${disp && disp.refresh ? '@ ' + Number(disp.refresh).toFixed(2) + 'Hz' : ''}</small></div></div>
-      <div class="tile ${d.drv_status === 0 ? 'ok' : d.drv_status === 1 ? 'warn' : 'bad'}"><div class="k">驱动状态</div><div class="v">${DRIVER_NAMES[d.drv_status] ?? '—'}</div></div>
-      <div class="tile"><div class="k">采样音效</div><div class="v">${d.has_sample ? (a.samples_ok ? '✓ 已就绪' : '✕ 缺失') : '—'}</div></div>
+      <div class="tile ${a.available ? 'ok' : 'bad'}"><div class="k">${T('ROM 状态')}</div><div class="v">${a.roms_good}/${a.roms_total} <small>${a.roms_bad ? T('· 坏 ') + a.roms_bad : ''}${a.audited ? '' : T('· 未校验')}</small></div></div>
+      <div class="tile ${a.chds_total ? (a.chds_good >= a.chds_total ? 'ok' : 'warn') : ''}"><div class="k">${T('CHD 硬盘')}</div><div class="v">${a.chds_total ? `${a.chds_good}/${a.chds_total}` : '—'} <small>${a.chds_total ? '' : T('无')}</small></div></div>
+      <div class="tile"><div class="k">${T('玩家 / 声道')}</div><div class="v">${d.players || '—'}P <small>· ${d.channels || 0} ch</small></div></div>
+      <div class="tile"><div class="k">${T('显示')}</div><div class="v">${disp ? `${disp.width}×${disp.height}` : '—'} <small>${disp && disp.refresh ? '@ ' + Number(disp.refresh).toFixed(2) + 'Hz' : ''}</small></div></div>
+      <div class="tile ${d.drv_status === 0 ? 'ok' : d.drv_status === 1 ? 'warn' : 'bad'}"><div class="k">${T('驱动状态')}</div><div class="v">${DRIVER_NAMES[d.drv_status] ?? '—'}</div></div>
+      <div class="tile"><div class="k">${T('采样音效')}</div><div class="v">${d.has_sample ? (a.samples_ok ? T('✓ 已就绪') : T('✕ 缺失')) : '—'}</div></div>
     </div>`;
     if (d.features && d.features.length) {
-      html += `<div class="sec-title">特性</div><div class="tag-list">${d.features.map((f) => `<span class="tag">${esc(f[0])}: ${esc(f[1])}</span>`).join('')}</div>`;
+      html += `<div class="sec-title">${T('特性')}</div><div class="tag-list">${d.features.map((f) => `<span class="tag">${esc(f[0])}: ${esc(f[1])}</span>`).join('')}</div>`;
     }
     if (d.softwarelists && d.softwarelists.length) {
-      html += `<div class="sec-title">软件列表</div><div class="tag-list">${d.softwarelists.map((s) => `<span class="tag">${esc(s.name)}${s.status ? ' · ' + esc(s.status) : ''}</span>`).join('')}</div>`;
+      html += `<div class="sec-title">${T('软件列表')}</div><div class="tag-list">${d.softwarelists.map((s) => `<span class="tag">${esc(s.name)}${s.status ? ' · ' + esc(s.status) : ''}</span>`).join('')}</div>`;
     }
     if (history) {
-      html += `<div class="sec-title">游戏历史 (Arcade History)</div><div class="info-text" id="ov-history" style="max-height:260px;overflow:auto">${esc(history.slice(0, 4000))}${history.length > 4000 ? '\n…' : ''}</div>`;
-      if (history.length > 4000) html += `<button class="btn ghost" id="ov-more" style="margin-top:8px;height:30px;font-size:12px">展开全部</button>`;
+      html += `<div class="sec-title">${T('游戏历史 (Arcade History)')}</div><div class="info-text" id="ov-history" style="max-height:260px;overflow:auto">${esc(history.slice(0, 4000))}${history.length > 4000 ? '\n…' : ''}</div>`;
+      if (history.length > 4000) html += `<button class="btn ghost" id="ov-more" style="margin-top:8px;height:30px;font-size:12px">${T('展开全部')}</button>`;
     } else if (mi) {
-      html += `<div class="sec-title">MAME 信息</div><div class="info-text" style="max-height:260px;overflow:auto">${esc(mi.slice(0, 4000))}</div>`;
+      html += `<div class="sec-title">${T('MAME 信息')}</div><div class="info-text" style="max-height:260px;overflow:auto">${esc(mi.slice(0, 4000))}</div>`;
     }
-    if (d.cloneof) html += `<div class="sec-title">克隆关系</div><div class="kv"><div class="k">原版</div><div class="v"><a href="#" data-goto="${esc(d.cloneof)}">${esc(d.cloneof)}</a></div>${d.romof ? `<div class="k">ROM 来源</div><div class="v">${esc(d.romof)}</div>` : ''}${d.sampleof ? `<div class="k">采样来源</div><div class="v">${esc(d.sampleof)}</div>` : ''}</div>`;
+    if (d.cloneof) html += `<div class="sec-title">${T('克隆关系')}</div><div class="kv"><div class="k">${T('原版')}</div><div class="v"><a href="#" data-goto="${esc(d.cloneof)}">${esc(d.cloneof)}</a></div>${d.romof ? `<div class="k">${T('ROM 来源')}</div><div class="v">${esc(d.romof)}</div>` : ''}${d.sampleof ? `<div class="k">${T('采样来源')}</div><div class="v">${esc(d.sampleof)}</div>` : ''}</div>`;
     body.innerHTML = html;
     const more = $('#ov-more', body);
     if (more) more.addEventListener('click', () => { $('#ov-history', body).textContent = history; more.remove(); });
@@ -933,7 +934,7 @@ function renderDetailBody() {
 
   if (tab === 'info') {
     const info = S.infoTexts || {};
-    const order = [['history', '游戏历史 History'], ['mameinfo', 'MAME 信息 MAMEINFO'], ['command', '出招表 Command'], ['gameinit', '初始化设置 GameInit'], ['story', '故事 Story'], ['sysinfo', '系统信息 Sysinfo'], ['scores', '高分榜 MARP Scores']];
+    const order = [['history', T('游戏历史 History')], ['mameinfo', T('MAME 信息 MAMEINFO')], ['command', T('出招表 Command')], ['gameinit', T('初始化设置 GameInit')], ['story', T('故事 Story')], ['sysinfo', T('系统信息 Sysinfo')], ['scores', T('高分榜 MARP Scores')]];
     let html = '';
     let any = false;
     for (const [k, label] of order) {
@@ -942,7 +943,7 @@ function renderDetailBody() {
       any = true;
       html += `<details class="info-block" ${!document.querySelector('details[data-auto]') ? 'open data-auto="1"' : ''}><summary>${label}</summary><div class="info-text">${esc(t)}</div></details>`;
     }
-    if (!any) html = `<div class="muted">暂无该机台的资料文本（history.xml / mameinfo.dat / command.dat 等未收录）。</div>`;
+    if (!any) html = `<div class="muted">${T('暂无该机台的资料文本（history.xml / mameinfo.dat / command.dat 等未收录）。')}</div>`;
     body.innerHTML = html;
     return;
   }
@@ -952,9 +953,9 @@ function renderDetailBody() {
     const disks = d.disks || [];
     const samples = d.samples || [];
     const ST = [
-      ['✅', 'st-good', 'good：校验通过'],
-      ['坏转储', 'st-bad', 'baddump：转储数据有误'],
-      ['无转储', 'st-nodump', 'nodump：该 ROM 尚未被转储'],
+      ['✅', 'st-good', T('good：校验通过')],
+      [T('坏转储'), 'st-bad', T('baddump：转储数据有误')],
+      [T('无转储'), 'st-nodump', T('nodump：该 ROM 尚未被转储')],
     ];
     const stTag = (s) => {
       const [t, c, tip] = ST[s === 0 ? 0 : s === 1 ? 1 : 2];
@@ -967,22 +968,22 @@ function renderDetailBody() {
         let tags = '';
         if (r.merge) {
           tags += r.merge !== r.name
-            ? `<span class="rom-tag" title="该文件取自父集 ROM：${esc(r.merge)}">← 父集 ${esc(r.merge)}</span>`
-            : `<span class="rom-tag" title="该文件与父集同名，直接使用父集里的">父集</span>`;
+            ? `<span class="rom-tag" title="${T('该文件取自父集 ROM：')}${esc(r.merge)}">${T('← 父集')} ${esc(r.merge)}</span>`
+            : `<span class="rom-tag" title="${T('该文件与父集同名，直接使用父集里的')}">${T('父集')}</span>`;
         }
-        if (r.optional) tags += `<span class="rom-tag" title="可选 ROM：缺少也能运行">可选</span>`;
+        if (r.optional) tags += `<span class="rom-tag" title="${T('可选 ROM：缺少也能运行')}">${T('可选')}</span>`;
         html += `<div class="rom-row"><div class="rom-l1"><span class="rom-file">${esc(r.name)}</span>${tags}<span class="rom-size">${fmtSize(r.size)}</span></div><div class="rom-l2"><span class="rom-crc">${esc((r.crc || 0).toString(16).padStart(8, '0'))}</span><span class="rom-region">${esc(r.region || '')}</span>${stTag(r.status)}</div></div>`;
       }
       html += `</div>`;
-      html += `<div class="rom-legend"><span class="st-good">✅</span> = 校验通过 · 父集 = 取自父集的同名文件（合并集不重复存放） · 可选 = 缺少也能运行 · 坏转储 / 无转储 = 原始转储有问题或缺失</div>`;
-    } else html += `<div class="muted">无机台 ROM（可能为设备或软件列表机台）。</div>`;
+      html += `<div class="rom-legend"><span class="st-good">✅</span> = ${T('校验通过')} · ${T('父集')} = ${T('取自父集的同名文件（合并集不重复存放）')} · ${T('可选')} = ${T('缺少也能运行')} · ${T('坏转储 / 无转储')} = ${T('原始转储有问题或缺失')}</div>`;
+    } else html += `<div class="muted">${T('无机台 ROM（可能为设备或软件列表机台）。')}</div>`;
     if (disks.length) {
-      html += `<div class="sec-title">硬盘 CHD (${disks.length})</div><div class="rom-list">`;
+      html += `<div class="sec-title">${T('硬盘 CHD (')}${disks.length})</div><div class="rom-list">`;
       for (const k of disks) html += `<div class="rom-row"><div class="rom-l1"><span class="rom-file">${esc(k.name)}</span></div><div class="rom-l2"><span class="rom-region">${esc(k.region || '')}</span>${stTag(k.status)}</div></div>`;
       html += `</div>`;
     }
     if (samples.length) {
-      html += `<div class="sec-title">采样音效 (${samples.length})</div><div class="tag-list">${samples.map((s) => `<span class="tag">${esc(s)}</span>`).join('')}</div>`;
+      html += `<div class="sec-title">${T('采样音效 (')}${samples.length})</div><div class="tag-list">${samples.map((s) => `<span class="tag">${esc(s)}</span>`).join('')}</div>`;
     }
     body.innerHTML = html;
     return;
@@ -990,8 +991,8 @@ function renderDetailBody() {
 
   if (tab === 'art') {
     const kinds = S.artKinds || [];
-    if (!kinds.length) { body.innerHTML = `<div class="muted">该机台暂无图片资源（snap / title / flyer / cabinet 等目录或 zip 中未找到）。</div>`; return; }
-    const KIND_LABEL = { snap: '游戏截图 Snap', title: '标题画面 Title', flyer: '宣传单 Flyer', cabinet: '街机框体 Cabinet', marquee: '灯箱 Marquee', cpanel: '控制面板 CPanel', pcb: '电路板 PCB', cover: '封面 Cover', end: '结局 End', boss: 'Boss', logo: 'Logo', score: '高分 Score', versus: '对战 Versus', gameover: 'GameOver', select: '选人 Select', artpreview: '艺术预览 Artwork', howto: '操作说明 HowTo', icon: '图标 Icon' };
+    if (!kinds.length) { body.innerHTML = `<div class="muted">${T('该机台暂无图片资源（snap / title / flyer / cabinet 等目录或 zip 中未找到）。')}</div>`; return; }
+    const KIND_LABEL = { snap: T('游戏截图 Snap'), title: T('标题画面 Title'), flyer: T('宣传单 Flyer'), cabinet: T('街机框体 Cabinet'), marquee: T('灯箱 Marquee'), cpanel: T('控制面板 CPanel'), pcb: T('电路板 PCB'), cover: T('封面 Cover'), end: T('结局 End'), boss: 'Boss', logo: 'Logo', score: T('高分 Score'), versus: T('对战 Versus'), gameover: 'GameOver', select: T('选人 Select'), artpreview: T('艺术预览 Artwork'), howto: T('操作说明 HowTo'), icon: T('图标 Icon') };
     let html = '<div class="art-grid">';
     for (const k of kinds) {
       const n = Math.min(k.count || 1, 4);
@@ -1013,21 +1014,21 @@ function renderDetailBody() {
     const devs = (d.devices || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
     const slots = (d.slots || []).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
     const html = `<div class="kv">
-      <div class="k">ROM 名</div><div class="v mono">${esc(d.name)}</div>
-      <div class="k">英文名</div><div class="v">${esc(d.description || '')}</div>
-      <div class="k">中文名</div><div class="v">${esc(d.localized || '—')}</div>
-      <div class="k">年份</div><div class="v">${esc(d.year || '—')}</div>
-      <div class="k">厂商</div><div class="v">${esc(d.manufacturer || '—')}</div>
-      <div class="k">驱动源文件</div><div class="v mono">${esc(d.sourcefile || '—')}</div>
-      <div class="k">原版</div><div class="v mono">${esc(d.cloneof || '—')}</div>
-      <div class="k">ROM 来源</div><div class="v mono">${esc(d.romof || '—')}</div>
-      <div class="k">采样来源</div><div class="v mono">${esc(d.sampleof || '—')}</div>
-      <div class="k">标记</div><div class="v">${d.isbios ? 'BIOS ' : ''}${d.isdevice ? 'Device ' : ''}${d.ismechanical ? 'Mechanical ' : ''}${d.runnable ? 'Runnable' : 'UnRunnable'}</div>
-      <div class="k">控制</div><div class="v"><div class="tag-list">${ctrls || '—'}</div></div>
-      <div class="k">显示</div><div class="v"><div class="tag-list">${disps || '—'}</div></div>
-      <div class="k">芯片</div><div class="v"><div class="tag-list">${chips || '—'}</div></div>
-      <div class="k">设备</div><div class="v"><div class="tag-list">${devs || '—'}</div></div>
-      <div class="k">插槽</div><div class="v"><div class="tag-list">${slots || '—'}</div></div>
+      <div class="k">${T('ROM 名')}</div><div class="v mono">${esc(d.name)}</div>
+      <div class="k">${T('英文名')}</div><div class="v">${esc(d.description || '')}</div>
+      <div class="k">${T('中文名')}</div><div class="v">${esc(d.localized || '—')}</div>
+      <div class="k">${T('年份')}</div><div class="v">${esc(d.year || '—')}</div>
+      <div class="k">${T('厂商')}</div><div class="v">${esc(d.manufacturer || '—')}</div>
+      <div class="k">${T('驱动源文件')}</div><div class="v mono">${esc(d.sourcefile || '—')}</div>
+      <div class="k">${T('原版')}</div><div class="v mono">${esc(d.cloneof || '—')}</div>
+      <div class="k">${T('ROM 来源')}</div><div class="v mono">${esc(d.romof || '—')}</div>
+      <div class="k">${T('采样来源')}</div><div class="v mono">${esc(d.sampleof || '—')}</div>
+      <div class="k">${T('标记')}</div><div class="v">${d.isbios ? 'BIOS ' : ''}${d.isdevice ? 'Device ' : ''}${d.ismechanical ? 'Mechanical ' : ''}${d.runnable ? 'Runnable' : 'UnRunnable'}</div>
+      <div class="k">${T('控制')}</div><div class="v"><div class="tag-list">${ctrls || '—'}</div></div>
+      <div class="k">${T('显示')}</div><div class="v"><div class="tag-list">${disps || '—'}</div></div>
+      <div class="k">${T('芯片')}</div><div class="v"><div class="tag-list">${chips || '—'}</div></div>
+      <div class="k">${T('设备')}</div><div class="v"><div class="tag-list">${devs || '—'}</div></div>
+      <div class="k">${T('插槽')}</div><div class="v"><div class="tag-list">${slots || '—'}</div></div>
     </div>`;
     body.innerHTML = html;
     return;
@@ -1053,10 +1054,10 @@ async function toggleFav(name) {
       if (btn) btn.classList.toggle('on', add);
     }
     syncFavStar(name);
-    toast(add ? '已加入收藏' : '已取消收藏', name, 'ok');
+    toast(add ? T('已加入收藏') : T('已取消收藏'), name, 'ok');
     loadFolders();
     if (S.folder === 'favorite' && !add) reloadList();
-  } catch (e) { toast('收藏失败', e.message, 'err'); }
+  } catch (e) { toast(T('收藏失败'), e.message, 'err'); }
 }
 
 /* ---------------- lightbox ---------------- */
@@ -1071,15 +1072,15 @@ $('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox'
 async function runMachine(name, opts = {}) {
   try {
     const r = await api('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, opts }) });
-    toast('已启动 ' + name, (r.args || []).join(' '), 'ok');
+    toast(T('已启动 ') + name, (r.args || []).join(' '), 'ok');
     pollState();
   } catch (e) {
-    toast('启动失败', e.message, 'err');
+    toast(T('启动失败'), e.message, 'err');
   }
 }
 
 $('#btn-stop').addEventListener('click', async () => {
-  try { await api('/api/stop', { method: 'POST' }); toast('已请求停止', '', 'ok'); } catch (e) { toast('停止失败', e.message, 'err'); }
+  try { await api('/api/stop', { method: 'POST' }); toast(T('已请求停止'), '', 'ok'); } catch (e) { toast(T('停止失败'), e.message, 'err'); }
 });
 
 function openRunAdvance(name) {
@@ -1087,22 +1088,22 @@ function openRunAdvance(name) {
   const row = (id, label, type = 'text', val = '') => `<div class="form-row"><div class="fl">${label}</div><input id="${id}" type="${type}" value="${esc(val)}"></div>`;
   const sw = (id, label, on) => `<div class="form-row"><div class="fl">${label}</div><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><i></i></label></div>`;
   const html = `
-  <div class="modal-head"><h3>高级启动 · <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-head"><h3>${T('高级启动 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
   <div class="modal-body">
-    ${row('ra-state', '存档状态 -state', 'text', rd.state || '')}
-    ${sw('ra-autosave', '自动存档 -autosave', rd.autosave)}
-    ${sw('ra-record', '录制输入 -record', rd.record)}
-    ${sw('ra-playback', '回放输入 -playback', rd.playback)}
-    ${row('ra-input', '输入目录 -input_directory', 'text', rd.input_dir || '')}
-    ${row('ra-snap', '截图目录 -snapshot_directory', 'text', rd.snapshot_dir || '')}
-    ${row('ra-nvram', 'NVRAM 目录 -nvram_directory', 'text', rd.nvram_dir || '')}
-    ${sw('ra-mng', '录制 MNG -mngwrite', rd.mngwrite)}
-    ${sw('ra-avi', '录制 AVI -aviwrite', rd.aviwrite)}
-    ${sw('ra-wav', '录制 WAV -wavwrite', rd.wavwrite)}
-    ${row('ra-software', '软件列表项（可选，如 nes 的卡带名）', 'text', '')}
-    ${row('ra-extra', '附加参数', 'text', rd.extra || '')}
+    ${row('ra-state', T('存档状态 -state'), 'text', rd.state || '')}
+    ${sw('ra-autosave', T('自动存档 -autosave'), rd.autosave)}
+    ${sw('ra-record', T('录制输入 -record'), rd.record)}
+    ${sw('ra-playback', T('回放输入 -playback'), rd.playback)}
+    ${row('ra-input', T('输入目录 -input_directory'), 'text', rd.input_dir || '')}
+    ${row('ra-snap', T('截图目录 -snapshot_directory'), 'text', rd.snapshot_dir || '')}
+    ${row('ra-nvram', T('NVRAM 目录 -nvram_directory'), 'text', rd.nvram_dir || '')}
+    ${sw('ra-mng', T('录制 MNG -mngwrite'), rd.mngwrite)}
+    ${sw('ra-avi', T('录制 AVI -aviwrite'), rd.aviwrite)}
+    ${sw('ra-wav', T('录制 WAV -wavwrite'), rd.wavwrite)}
+    ${row('ra-software', T('软件列表项（可选，如 nes 的卡带名）'), 'text', '')}
+    ${row('ra-extra', T('附加参数'), 'text', rd.extra || '')}
   </div>
-  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">取消</button><button class="btn primary" id="ra-go">启动</button></div>`;
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">${T('取消')}</button><button class="btn primary" id="ra-go">${T('启动')}</button></div>`;
   const m = openModal(html);
   m.querySelector('#ra-go').addEventListener('click', () => {
     const opts = {
@@ -1131,22 +1132,22 @@ async function openIps(name) {
   const patches = data.patches || [];
   const list = patches.length
     ? patches.map((p) => `<div class="form-row"><div class="fl">${esc(p.title || p.file)}<small>${esc(p.file)}${p.crc ? ' · crc ' + esc(p.crc) : ''}</small></div></div>`).join('')
-    : `<div class="muted">在 <span class="mono">ips/${esc(name)}/*.ips</span> 或 <span class="mono">ips/${esc(name)}.dat</span> 中没有找到补丁文件。</div>`;
+    : `<div class="muted">${T('在 {a} 或 {b} 中没有找到补丁文件。', { a: `<span class="mono">ips/${esc(name)}/*.ips</span>`, b: `<span class="mono">ips/${esc(name)}.dat</span>` })}</div>`;
   const html = `
-  <div class="modal-head"><h3>IPS 补丁 · <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-head"><h3>${T('IPS 补丁 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
   <div class="modal-body">${list}
-    <div class="muted" style="margin-top:10px">应用补丁会生成 <span class="mono">ipscache/roms/${esc(name)}.zip</span>，下次启动该游戏时自动以补丁版 ROM 运行（<span class="mono">-rompath</span> 前置）。</div>
+    <div class="muted" style="margin-top:10px">${T('应用补丁会生成')} <span class="mono">ipscache/roms/${esc(name)}.zip</span>${T('，下次启动该游戏时自动以补丁版 ROM 运行（')}<span class="mono">-rompath</span> ${T('前置）。')}</div>
   </div>
-  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">关闭</button><button class="btn primary" id="ips-apply" ${patches.length ? '' : 'disabled'}>应用补丁</button></div>`;
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">${T('关闭')}</button><button class="btn primary" id="ips-apply" ${patches.length ? '' : 'disabled'}>${T('应用补丁')}</button></div>`;
   const m = openModal(html);
   m.querySelector('#ips-apply').addEventListener('click', async () => {
     const btn = m.querySelector('#ips-apply');
-    btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 应用中…';
+    btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${T('应用中…')}`;
     try {
       const r = await api('/api/ips/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-      toast('IPS 补丁已应用', `应用 ${r.applied} 个补丁，写入 ${r.written} 个 ROM → ${r.zip}`, 'ok');
+      toast(T('IPS 补丁已应用'), `${T('应用')} ${r.applied} ${T('个补丁，写入')} ${r.written} ${T('个 ROM →')} ${r.zip}`, 'ok');
       closeModal();
-    } catch (e) { toast('应用失败', e.message, 'err'); btn.disabled = false; btn.textContent = '应用补丁'; }
+    } catch (e) { toast(T('应用失败'), e.message, 'err'); btn.disabled = false; btn.textContent = T('应用补丁'); }
   });
 }
 
@@ -1154,22 +1155,22 @@ async function openIps(name) {
 $('#btn-settings').addEventListener('click', () => openSettings());
 function pathStatusText() {
   const i = S.info || {};
-  if (!i.mame_exe_exists) return `未找到 mame.exe：${i.mame_exe || ''}`;
-  return `MAME ${i.build || '?'} · ${fmtNum(i.machine_count)} 台 · 校验 ${i.audit_at ? new Date(i.audit_at * 1000).toLocaleString() : '未校验'}${i.audit_summary ? ' · 可运行 ' + fmtNum(i.audit_summary.available) + ' 台' : ''}`;
+  if (!i.mame_exe_exists) return `${T('未找到 mame.exe：')}${i.mame_exe || ''}`;
+  return `MAME ${i.build || '?'} · ${fmtNum(i.machine_count)} ${T('台 · 校验')} ${i.audit_at ? new Date(i.audit_at * 1000).toLocaleString() : T('未校验')}${i.audit_summary ? T(' · 可运行 ') + fmtNum(i.audit_summary.available) + T(' 台') : ''}`;
 }
 async function openSettings(tab = 'general') {
   const cfg = S.cfg || {};
   const html = `
-  <div class="modal-head"><h3>设置</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-head"><h3>${T('设置')}</h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
   <div class="modal-tabs">
-    <button class="modal-tab" data-st="general">常规</button>
-    <button class="modal-tab" data-st="paths">路径</button>
-    <button class="modal-tab" data-st="ini">MAME 选项</button>
-    <button class="modal-tab" data-st="appearance">外观</button>
-    <button class="modal-tab" data-st="about">关于</button>
+    <button class="modal-tab" data-st="general">${T('常规')}</button>
+    <button class="modal-tab" data-st="paths">${T('路径')}</button>
+    <button class="modal-tab" data-st="ini">${T('MAME 选项')}</button>
+    <button class="modal-tab" data-st="appearance">${T('外观')}</button>
+    <button class="modal-tab" data-st="about">${T('关于')}</button>
   </div>
   <div class="modal-body" id="set-body"></div>
-  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">关闭</button><button class="btn primary" id="set-save">保存设置</button></div>`;
+  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">${T('关闭')}</button><button class="btn primary" id="set-save">${T('保存设置')}</button></div>`;
   const m = openModal(html, { wide: true, cls: 'set-modal', onClose: () => { if (S.cfg) applyTheme(S.cfg.theme || 'aurora'); clearIniDraft(); } });
   let curTab = tab;
   const body = m.querySelector('#set-body');
@@ -1180,6 +1181,7 @@ async function openSettings(tab = 'general') {
   const harvest = () => {
     const g = (id) => body.querySelector(id);
     if (g('#st-view')) draft.view = g('#st-view').value;
+    if (g('#st-lang')) draft.lang = g('#st-lang').value;
     if (g('#st-hide')) draft.hide_console = g('#st-hide').checked;
     if (g('#st-audit')) draft.auto_audit = g('#st-audit').checked;
     if (g('#st-extra')) draft.extra_args = g('#st-extra').value;
@@ -1194,25 +1196,27 @@ async function openSettings(tab = 'general') {
     m.querySelector('#set-save').style.display = curTab === 'about' ? 'none' : '';
     if (curTab === 'general') {
       body.innerHTML = `
-      <div class="form-row"><div class="fl">视图<small>列表显示 / 封面网格，与顶栏切换同步</small></div><select id="st-view"><option value="list">列表</option><option value="grid">封面网格</option></select></div>
-      <div class="form-row"><div class="fl">隐藏 MAME 控制台窗口</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
-      <div class="form-row"><div class="fl">启动后自动校验 ROM<small>扫描 rompath 下 zip 并校验 CRC</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
-      <div class="form-row"><div class="fl">MAME 附加参数<small>每次启动都会附加，如 -skip_gameinfo -nothrottle</small></div><input id="st-extra" type="text" value="${esc(draft.extra_args || '')}"></div>`;
+      <div class="form-row"><div class="fl">${T('语言')}<small>${T('界面语言，保存后立即生效')}</small></div><select id="st-lang"><option value="zh">中文</option><option value="en">English</option></select></div>
+      <div class="form-row"><div class="fl">${T('视图')}<small>${T('列表显示 / 封面网格，与顶栏切换同步')}</small></div><select id="st-view"><option value="list">${T('列表')}</option><option value="grid">${T('封面网格')}</option></select></div>
+      <div class="form-row"><div class="fl">${T('隐藏 MAME 控制台窗口')}</div><label class="switch"><input type="checkbox" id="st-hide"><i></i></label></div>
+      <div class="form-row"><div class="fl">${T('启动后自动校验 ROM')}<small>${T('扫描 rompath 下 zip 并校验 CRC')}</small></div><label class="switch"><input type="checkbox" id="st-audit"><i></i></label></div>
+      <div class="form-row"><div class="fl">${T('MAME 附加参数')}<small>${T('每次启动都会附加，如 -skip_gameinfo -nothrottle')}</small></div><input id="st-extra" type="text" value="${esc(draft.extra_args || '')}"></div>`;
         body.querySelector('#st-view').value = draft.view || 'list';
+        body.querySelector('#st-lang').value = draft.lang === 'en' ? 'en' : 'zh';
       body.querySelector('#st-hide').checked = draft.hide_console !== false;
       body.querySelector('#st-audit').checked = draft.auto_audit !== false;
     } else if (curTab === 'paths') {
       body.innerHTML = `
-      <div class="form-row"><div class="fl">MAME 目录<small>包含 mame.exe / mame.ini / roms / dats 的目录</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="浏览文件夹…">浏览</button></div></div>
-      <div class="form-row"><div class="fl">MAME 可执行文件<small>相对 MAME 目录或绝对路径</small></div><input id="st-mameexe" type="text" value="${esc(draft.mame_exe || 'mame.exe')}"></div>
-      <div class="form-row"><div class="fl">本机状态<small${S.info && !S.info.mame_exe_exists ? ' style="color:var(--bad)"' : ''}>${esc(pathStatusText())}</small></div><div></div></div>
-      <div class="muted" style="margin-top:8px">数据文件：SQLite 位于 <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>。修改 MAME 目录后保存会重建机台索引并重新校验 ROM。</div>`;
+      <div class="form-row"><div class="fl">${T('MAME 目录')}<small>${T('包含 mame.exe / mame.ini / roms / dats 的目录')}</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="${T('浏览文件夹…')}">${T('浏览')}</button></div></div>
+      <div class="form-row"><div class="fl">${T('MAME 可执行文件')}<small>${T('相对 MAME 目录或绝对路径')}</small></div><input id="st-mameexe" type="text" value="${esc(draft.mame_exe || 'mame.exe')}"></div>
+      <div class="form-row"><div class="fl">${T('本机状态')}<small${S.info && !S.info.mame_exe_exists ? ' style="color:var(--bad)"' : ''}>${esc(pathStatusText())}</small></div><div></div></div>
+      <div class="muted" style="margin-top:8px">${T('数据文件：SQLite 位于')} <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>${T('。修改 MAME 目录后保存会重建机台索引并重新校验 ROM。')}</div>`;
       body.querySelector('#st-mamedir-browse').addEventListener('click', () => openDirPicker(body.querySelector('#st-mamedir')));
     } else if (curTab === 'appearance') {
       body.innerHTML = `
-      <div class="form-row"><div class="fl">主题</div><select id="st-theme"><option value="aurora">极光 Aurora（默认）</option><option value="ember">熔岩 Ember</option><option value="matrix">矩阵 Matrix</option></select></div>
-      <div class="form-row"><div class="fl">列表图标大小<small>${ICON_MIN}–${ICON_MAX} px，列表行高随图标变化</small></div><input id="st-iconsize" type="number" min="${ICON_MIN}" max="${ICON_MAX}" step="1" value="${draft.icon_size || ICON_DEFAULT}"></div>
-      <div class="muted" style="margin-top:8px">主题会立即应用到界面。</div>`;
+      <div class="form-row"><div class="fl">${T('主题')}</div><select id="st-theme"><option value="aurora">${T('极光 Aurora（默认）')}</option><option value="ember">${T('熔岩 Ember')}</option><option value="matrix">${T('矩阵 Matrix')}</option></select></div>
+      <div class="form-row"><div class="fl">${T('列表图标大小')}<small>${ICON_MIN}–${ICON_MAX} ${T('px，列表行高随图标变化')}</small></div><input id="st-iconsize" type="number" min="${ICON_MIN}" max="${ICON_MAX}" step="1" value="${draft.icon_size || ICON_DEFAULT}"></div>
+      <div class="muted" style="margin-top:8px">${T('主题会立即应用到界面。')}</div>`;
       body.querySelector('#st-theme').value = draft.theme || 'aurora';
       body.querySelector('#st-theme').addEventListener('change', (e) => applyTheme(e.target.value));
     } else if (curTab === 'ini') {
@@ -1225,14 +1229,14 @@ async function openSettings(tab = 'general') {
       <div class="about-card">
         <div class="about-brand">
           <span class="about-logo">M</span>
-          <div><div class="about-name">MXUI·RS</div><div class="about-sub">MAME 的 GUI 外壳 · Rust 后端 + WebView2 界面</div></div>
+          <div><div class="about-name">MXUI·RS</div><div class="about-sub">${T('MAME 的 GUI 外壳 · Rust 后端 + WebView2 界面')}</div></div>
         </div>
         <div class="about-rows">
-          <div class="about-row"><span>版本</span><span class="about-ver"><b class="mono">v${esc(ver)}</b><button type="button" class="upd-badge" id="about-upd" title="检查更新 / 立即更新">检测中…</button></span></div>
-          <div class="about-row"><span>作者</span><b>PeerLessSoul</b></div>
-          <div class="about-row"><span>项目地址</span><a href="https://github.com/CNKM/mxui-rs">https://github.com/CNKM/mxui-rs</a></div>
+          <div class="about-row"><span>${T('版本')}</span><span class="about-ver"><b class="mono">v${esc(ver)}</b><button type="button" class="upd-badge" id="about-upd" title="${T('检查更新 / 立即更新')}">${T('检测中…')}</button></span></div>
+          <div class="about-row"><span>${T('作者')}</span><b>PeerLessSoul</b></div>
+          <div class="about-row"><span>${T('项目地址')}</span><a href="https://github.com/CNKM/mxui-rs">https://github.com/CNKM/mxui-rs</a></div>
         </div>
-        <div class="about-tip">只是 MAME 的 GUI 外壳：需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。</div>
+        <div class="about-tip">${T('只是 MAME 的 GUI 外壳：需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。')}</div>
       </div>`;
       const ub = body.querySelector('#about-upd');
       if (ub) {
@@ -1256,7 +1260,9 @@ async function openSettings(tab = 'general') {
     try {
       const r = await api('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
       if (r.ok) {
-        toast('设置已保存', '', 'ok');
+        // a language change reloads the page so every label is rebuilt in the new language
+        if ((next.lang === 'en' ? 'en' : 'zh') !== (window.LANG_CODE === 'en' ? 'en' : 'zh')) { location.reload(); return; }
+        toast(T('设置已保存'), '', 'ok');
         closeModal();
         await pollState();
         applyConfigToUi(); // view / icon size / rail state take effect at once
@@ -1264,7 +1270,7 @@ async function openSettings(tab = 'general') {
         await loadFolders();
         reloadList();
       }
-    } catch (e) { toast('保存失败', e.message, 'err'); }
+    } catch (e) { toast(T('保存失败'), e.message, 'err'); }
   });
 }
 
@@ -1329,7 +1335,7 @@ async function loadHero() {
       }
     }
     const name = r.name;
-    if (!name) { $('#hero-title').textContent = '暂无游戏'; S.heroName = null; return; }
+    if (!name) { $('#hero-title').textContent = T('暂无游戏'); S.heroName = null; return; }
     S.heroName = name;
     showHeroRating(r.score ?? 5);
     const d = await api('/api/game/' + encodeURIComponent(name), opts);
@@ -1341,8 +1347,8 @@ async function loadHero() {
     $('#hero-meta').innerHTML = [
       `<span class="meta-chip accent mono">${esc(d.name)}</span>`,
       `<span class="meta-chip"><b>${esc(d.year || '----')}</b></span>`,
-      `<span class="meta-chip">${esc(d.manufacturer || '未知厂商')}</span>`,
-      d.audit && d.audit.available ? '<span class="meta-chip ok">✓ 可运行</span>' : '<span class="meta-chip bad">✕ ROM 不完整</span>',
+      `<span class="meta-chip">${esc(d.manufacturer || T('未知厂商'))}</span>`,
+      d.audit && d.audit.available ? `<span class="meta-chip ok">${T('✓ 可运行')}</span>` : `<span class="meta-chip bad">${T('✕ ROM 不完整')}</span>`,
       d.players ? `<span class="meta-chip">${d.players}P</span>` : '',
       d.drv_status === 0 ? '<span class="meta-chip ok">Good</span>' : d.drv_status === 1 ? '<span class="meta-chip warn">Imperfect</span>' : '<span class="meta-chip bad">Preliminary</span>',
     ].filter(Boolean).join('');
@@ -1361,10 +1367,10 @@ async function loadHero() {
     const favCount = S.folders.find((f) => f.id === 'favorite')?.count || 0;
     const availCount = S.folders.find((f) => f.id === 'available')?.count || 0;
     $('#hero-stats').innerHTML = `
-      <div class="stat-tile hot"><span>机台总数</span><b>${fmtNum(st.machine_count)}</b></div>
-      <div class="stat-tile"><span>可运行</span><b>${fmtNum(availCount)}</b></div>
-      <div class="stat-tile"><span>收藏</span><b>${fmtNum(favCount)}</b></div>
-      <div class="stat-tile"><span>上次运行</span><b style="font-size:12px">${esc((st.config && st.config.last_machine) || '—')}</b></div>`;
+      <div class="stat-tile hot"><span>${T('机台总数')}</span><b>${fmtNum(st.machine_count)}</b></div>
+      <div class="stat-tile"><span>${T('可运行')}</span><b>${fmtNum(availCount)}</b></div>
+      <div class="stat-tile"><span>${T('收藏')}</span><b>${fmtNum(favCount)}</b></div>
+      <div class="stat-tile"><span>${T('上次运行')}</span><b style="font-size:12px">${esc((st.config && st.config.last_machine) || '—')}</b></div>`;
   } catch (e) { /* ignore */ } finally {
     if (seq === heroSeq) { playBtn.disabled = false; detailBtn.disabled = false; }
   }
@@ -1390,11 +1396,11 @@ async function rateDetail(delta) {
       S.detail.score = r.score;
       showDetailRating(r.score);
       if (S.heroName === name) showHeroRating(r.score);
-      toast(`好玩度 ${r.score}`, r.score > 0 ? '越高，随机精选越容易抽到它' : r.score < 0 ? '越低，随机到的概率越低' : '默认（0）', 'ok');
+      toast(`${T('好玩度')} ${r.score}`, r.score > 0 ? T('越高，随机精选越容易抽到它') : r.score < 0 ? T('越低，随机到的概率越低') : T('默认（0）'), 'ok');
       const row = document.querySelector(`#list-items [data-name="${CSS.escape(name)}"]`);
       if (row) updateRowRating(row, r.score);
     }
-  } catch (e) { toast('调整失败', e.message, 'err'); }
+  } catch (e) { toast(T('调整失败'), e.message, 'err'); }
 }
 // keep the row's 好玩度 badge in sync without touching the ROM / driver badges
 function updateRowRating(row, score) {
@@ -1403,8 +1409,8 @@ function updateRowRating(row, score) {
   const cur = badges.querySelector('.badge.rate');
   if (score === 0) { if (cur) cur.remove(); return; }
   const cls = 'badge rate ' + (score > 0 ? 'ok' : 'bad');
-  const text = `好玩度 ${score}`;
-  const title = `好玩度 ${score}（-10 ~ 10）`;
+  const text = `${T('好玩度')} ${score}`;
+  const title = T('好玩度 {n}（-10 ~ 10）', { n: score });
   if (cur) { cur.className = cls; cur.title = title; cur.textContent = text; return; }
   const el = document.createElement('span');
   el.className = cls; el.title = title; el.textContent = text;
@@ -1425,9 +1431,9 @@ async function rateHero(delta) {
     const r = await api('/api/random/rate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: S.heroName, delta }) });
     if (r.ok) {
       showHeroRating(r.score);
-      toast(`好玩度 ${r.score}`, r.score > 0 ? '越高，随机精选越容易抽到它' : r.score < 0 ? '越低，随机到的概率越低' : '默认（0）', 'ok');
+      toast(`${T('好玩度')} ${r.score}`, r.score > 0 ? T('越高，随机精选越容易抽到它') : r.score < 0 ? T('越低，随机到的概率越低') : T('默认（0）'), 'ok');
     }
-  } catch (e) { toast('调整失败', e.message, 'err'); }
+  } catch (e) { toast(T('调整失败'), e.message, 'err'); }
 }
 $('#rate-down').addEventListener('click', () => rateHero(-1));
 $('#rate-up').addEventListener('click', () => rateHero(1));
@@ -1547,13 +1553,13 @@ const auditUi = { open: false, seen: false, done: false, t0: 0 };
 function openAuditModal() {
   if ($('#modal-root').lastElementChild) closeModal(true);
   const html = `
-    <div class="modal-head"><h3>校验 ROM</h3></div>
+    <div class="modal-head"><h3>${T('校验 ROM')}</h3></div>
     <div class="modal-body">
-      <div class="boot-stage"><span id="audit-stage">正在启动校验…</span><span class="bs-pct" id="audit-pct"></span></div>
+      <div class="boot-stage"><span id="audit-stage">${T('正在启动校验…')}</span><span class="bs-pct" id="audit-pct"></span></div>
       <div class="boot-bar indet" id="audit-bar"><i id="audit-fill"></i></div>
       <div class="audit-result hidden" id="audit-result"></div>
     </div>
-    <div class="modal-foot"><button class="btn primary" id="audit-close" disabled>校验中…</button></div>`;
+    <div class="modal-foot"><button class="btn primary" id="audit-close" disabled>${T('校验中…')}</button></div>`;
   auditUi.open = true; auditUi.seen = false; auditUi.done = false; auditUi.t0 = Date.now();
   modalLocked = true; // stay open until the result is on screen
   const m = openModal(html, { cls: 'audit-modal', onClose: () => { auditUi.open = false; modalLocked = false; } });
@@ -1562,24 +1568,24 @@ function openAuditModal() {
 function unlockAudit() {
   modalLocked = false;
   const btn = $('#audit-close');
-  if (btn) { btn.disabled = false; btn.textContent = '关闭'; }
+  if (btn) { btn.disabled = false; btn.textContent = T('关闭'); }
 }
 function showAuditResult(sm, note) {
   const res = $('#audit-result');
   if (!res) return;
   if (!sm) {
-    res.innerHTML = `<div class="ar-title">校验结果</div><div class="ar-note">${esc(note || '校验完成')}</div>`;
+    res.innerHTML = `<div class="ar-title">${T('校验结果')}</div><div class="ar-note">${esc(note || T('校验完成'))}</div>`;
     res.classList.remove('hidden');
     return;
   }
   res.innerHTML = `
-    <div class="ar-title">校验结果</div>
+    <div class="ar-title">${T('校验结果')}</div>
     <div class="ar-grid">
-      <div class="ar-item"><span>可运行</span><b>${fmtNum(sm.available)}</b><small>/ ${fmtNum(sm.machines)} 台</small></div>
-      <div class="ar-item"><span>ROM 完整</span><b>${fmtNum(sm.roms_good)}</b><small>/ ${fmtNum(sm.roms_total)}</small></div>
-      <div class="ar-item"><span>缺 ROM</span><b>${fmtNum(sm.missing)}</b><small>台</small></div>
-      <div class="ar-item"><span>坏 ROM</span><b>${fmtNum(sm.bad)}</b><small>台</small></div>
-      <div class="ar-item"><span>CHD 完整</span><b>${fmtNum(sm.chds_good)}</b><small>/ ${fmtNum(sm.chds_total)}</small></div>
+      <div class="ar-item"><span>${T('可运行')}</span><b>${fmtNum(sm.available)}</b><small>/ ${fmtNum(sm.machines)} ${T('台')}</small></div>
+      <div class="ar-item"><span>${T('ROM 完整')}</span><b>${fmtNum(sm.roms_good)}</b><small>/ ${fmtNum(sm.roms_total)}</small></div>
+      <div class="ar-item"><span>${T('缺 ROM')}</span><b>${fmtNum(sm.missing)}</b><small>${T('台')}</small></div>
+      <div class="ar-item"><span>${T('坏 ROM')}</span><b>${fmtNum(sm.bad)}</b><small>${T('台')}</small></div>
+      <div class="ar-item"><span>${T('CHD 完整')}</span><b>${fmtNum(sm.chds_good)}</b><small>/ ${fmtNum(sm.chds_total)}</small></div>
     </div>`;
   res.classList.remove('hidden');
 }
@@ -1593,9 +1599,9 @@ function updateAuditModal(st, prog) {
     auditUi.seen = true; auditUi.done = true;
     bar.classList.remove('indet');
     fill.style.width = '0%';
-    stageEl.textContent = '校验失败';
+    stageEl.textContent = T('校验失败');
     pctEl.textContent = '';
-    res.innerHTML = `<div class="ar-title">校验失败</div><div class="ar-note">${esc(prog.msg || '未知错误')}</div>`;
+    res.innerHTML = `<div class="ar-title">${T('校验失败')}</div><div class="ar-note">${esc(prog.msg || T('未知错误'))}</div>`;
     res.classList.remove('hidden');
     unlockAudit();
     return;
@@ -1612,7 +1618,7 @@ function updateAuditModal(st, prog) {
       pctEl.textContent = `${fmtNum(prog.cur)} / ${fmtNum(prog.total)} · ${pct}%`;
     } else {
       bar.classList.add('indet');
-      pctEl.textContent = prog.cur > 0 ? `${fmtNum(prog.cur)} 台` : '';
+      pctEl.textContent = prog.cur > 0 ? `${fmtNum(prog.cur)} ${T('台')}` : '';
     }
     return;
   }
@@ -1621,32 +1627,32 @@ function updateAuditModal(st, prog) {
   auditUi.done = true;
   bar.classList.remove('indet');
   fill.style.width = '100%';
-  stageEl.textContent = '校验完成';
+  stageEl.textContent = T('校验完成');
   pctEl.textContent = '';
   showAuditResult(st.audit_summary);
   unlockAudit();
 }
 $('#btn-audit').addEventListener('click', async () => {
   if (!S.info || !S.info.mame_exe_exists) {
-    toast('未找到 MAME', '请先在「设置 → 路径」里指定 MAME 目录', 'err');
+    toast(T('未找到 MAME'), T('请先在「设置 → 路径」里指定 MAME 目录'), 'err');
     return;
   }
   if (S.info.busy) {
-    toast('正在准备游戏库', '请等建库完成后再校验 ROM', 'err');
+    toast(T('正在准备游戏库'), T('请等建库完成后再校验 ROM'), 'err');
     return;
   }
   const ps = (S.info.progress || {}).stage;
   if (ps === 'audit' || ps === 'roms-index') {
-    toast('正在校验 ROM', '请稍候', 'err');
+    toast(T('正在校验 ROM'), T('请稍候'), 'err');
     return;
   }
   const b = $('#btn-audit'); b.classList.add('spin');
   openAuditModal();
   try { await api('/api/audit', { method: 'POST' }); pollState(); } catch (e) {
     const res = $('#audit-result');
-    if (res) { res.innerHTML = `<div class="ar-title">校验失败</div><div class="ar-note">${esc(e.message)}</div>`; res.classList.remove('hidden'); }
+    if (res) { res.innerHTML = `<div class="ar-title">${T('校验失败')}</div><div class="ar-note">${esc(e.message)}</div>`; res.classList.remove('hidden'); }
     unlockAudit();
-    toast('校验失败', e.message, 'err');
+    toast(T('校验失败'), e.message, 'err');
   }
   setTimeout(() => b.classList.remove('spin'), 4000);
 });
@@ -1663,7 +1669,7 @@ function initWindowChrome() {
   const RESTORE_SVG = '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="12" height="12" rx="2.2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg>';
   const setMaxUi = (on) => {
     if (!maxBtn) return;
-    maxBtn.title = on ? '还原' : '最大化';
+    maxBtn.title = on ? T('还原') : T('最大化');
     maxBtn.innerHTML = on ? RESTORE_SVG : MAX_SVG;
   };
   window.__winMax = (on) => {
@@ -1687,6 +1693,7 @@ function initWindowChrome() {
 
 /* ---------------- boot ---------------- */
 (async function boot() {
+  applyI18n();
   initWindowChrome();
   renderFilterChips();
   enhanceControls(document);

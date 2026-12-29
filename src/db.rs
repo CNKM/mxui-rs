@@ -422,7 +422,7 @@ impl Db {
     pub fn begin_replace(&self, c: &Connection) -> Result<(), String> {
         let sql: String = c
             .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='machines'", [], |r| r.get(0))
-            .map_err(|e| format!("读取机台表结构失败：{}", e))?;
+            .map_err(|e| crate::tr!("读取机台表结构失败：{}", e))?;
         let staging = sql.replacen("machines", "machines_new", 1);
         c.execute_batch(&format!("DROP TABLE IF EXISTS machines_new; {};", staging)).map_err(|e| e.to_string())?;
         Ok(())
