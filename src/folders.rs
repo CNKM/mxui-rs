@@ -117,12 +117,12 @@ pub fn folders_key(st: &Arc<AppState>, mame_dir: &std::path::Path) -> String {
 /// Warm the folder counts right after the server starts (the art indexes are warmed by
 /// `spawn_art_warmer` once the library build is done, so they do not compete with it).
 pub fn warm_caches(st: Arc<AppState>) {
-    let mame_dir = st.cfg.read().unwrap().dir();
+    let mame_dir = crate::lock::rd(&st.cfg).dir();
     let key = folders_key(&st, &mame_dir);
-    let cached = st.folders_cache.lock().unwrap().as_ref().map(|(k, _)| k.clone());
+    let cached = crate::lock::lk(&st.folders_cache).as_ref().map(|(k, _)| k.clone());
     if cached.as_deref() != Some(key.as_str()) {
         let v = build_folders(&st, &mame_dir);
-        *st.folders_cache.lock().unwrap() = Some((key, v));
+        *crate::lock::lk(&st.folders_cache) = Some((key, v));
     }
 }
 

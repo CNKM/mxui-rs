@@ -1,3 +1,4 @@
+use crate::error::AppResult;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
@@ -161,7 +162,7 @@ pub fn parse_listxml_stream<R: BufRead>(
     mut reader: R,
     mut on_progress: impl FnMut(usize),
     mut on_machine: impl FnMut(Machine),
-) -> Result<String, String> {
+) -> AppResult<String> {
     let mut xml = Reader::from_reader(&mut reader);
     xml.config_mut().trim_text(false);
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
@@ -558,7 +559,7 @@ pub fn parse_listxml_stream<R: BufRead>(
             }
             Ok(Event::Eof) => break,
             Err(e) => {
-                return Err(format!("xml parse error at {}: {}", xml.buffer_position(), e));
+                return Err((format!("xml parse error at {}: {}", xml.buffer_position(), e)).into());
             }
             _ => {}
         }

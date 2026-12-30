@@ -187,3 +187,57 @@ pub fn history_dirs(mame_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mxui-rs-ini-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("ui.ini")
+    }
+
+    #[test]
+    fn set_or_add_appends_a_missing_key_and_keeps_other_lines() {
+        let p = temp_file("add");
+        std::fs::write(&p, "# UI MISC OPTIONS\nhistorypath              G:\\roms\\history\n").unwrap();
+        let mut ini = MameIni::load(&p);
+        assert_eq!(ini.get("system_names"), None);
+        ini.set_or_add("system_names", "mame_cn.lst");
+        ini.save().unwrap();
+        let back = MameIni::load(&p);
+        assert_eq!(back.get("system_names").as_deref(), Some("mame_cn.lst"));
+        assert_eq!(back.get("historypath").as_deref(), Some("G:\\roms\\history"));
+        assert!(std::fs::read_to_string(&p).unwrap().contains("# UI MISC OPTIONS"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn set_or_add_updates_an_existing_key_in_place() {
+        let p = temp_file("upd");
+        std::fs::write(&p, "system_names              old.lst\nhistorypath              dats\n").unwrap();
+        let mut ini = MameIni::load(&p);
+        ini.set_or_add("system_names", "new.lst");
+        ini.save().unwrap();
+        let back = MameIni::load(&p);
+        assert_eq!(back.get("system_names").as_deref(), Some("new.lst"));
+        assert_eq!(back.get("historypath").as_deref(), Some("dats"));
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text.matches("system_names").count(), 1);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn empty_value_is_written_quoted_and_reads_back_empty() {
+        let p = temp_file("empty");
+        std::fs::write(&p, "system_names              mame_cn.lst\n").unwrap();
+        let mut ini = MameIni::load(&p);
+        ini.set_or_add("system_names", "");
+        ini.save().unwrap();
+        assert_eq!(MameIni::load(&p).get("system_names").as_deref(), Some(""));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+}

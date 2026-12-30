@@ -1,3 +1,4 @@
+use crate::error::AppResult;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -145,11 +146,11 @@ pub async fn spawn_mame(
     hide_console: bool,
     name: String,
     args: Vec<String>,
-) -> Result<Value, String> {
+) -> AppResult<Value> {
     {
         let cur = run_state.current.lock().map_err(|_| "lock".to_string())?;
         if let Some(r) = cur.as_ref() {
-            return Err(format!("already running: {}", r.name));
+            return Err((format!("already running: {}", r.name)).into());
         }
     }
     let mut cmd = Command::new(&exe);
@@ -232,7 +233,7 @@ pub async fn spawn_mame(
     Ok(json!({ "ok": true, "pid": pid, "args": args }))
 }
 
-pub fn kill_running(run_state: &RunState) -> Result<Value, String> {
+pub fn kill_running(run_state: &RunState) -> AppResult<Value> {
     let cur = run_state.current.lock().map_err(|_| "lock".to_string())?;
     let r = match cur.as_ref() {
         Some(r) => r,

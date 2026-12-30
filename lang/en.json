@@ -739,5 +739,13 @@
  "已恢复默认名称": "Default names restored",
  "导入失败": "Import failed",
  "导入中…": "Importing…",
- "游戏名称列表导入失败：{}": "Failed to import game names list: {}"
+ "游戏名称列表导入失败：{}": "Failed to import game names list: {}",
+ "机台类型": "Machine Type",
+ "模拟状态": "Driver Status",
+ "原版 / 克隆": "Original / Clone",
+ "显示类型": "Display",
+ "分辨率": "Resolution",
+ "刷新率": "Refresh rate",
+ "声道数": "Channels",
+ "控制器": "Controller"
 }

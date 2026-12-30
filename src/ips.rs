@@ -1,6 +1,7 @@
 //! IPS patch support (decoupled from process launching): list the patches shipped in
 //! `<mame_dir>/ips`, apply them to ROMs read from the rompath zips and write the patched
 //! set to `<mame_dir>/ipscache/roms/<machine>.zip` (which is put first in `-rompath`).
+use crate::error::AppResult;
 
 use serde_json::{json, Value};
 use std::fs::File;
@@ -63,7 +64,7 @@ pub fn list_ips(mame_dir: &Path, machine: &str) -> Vec<IpsInfo> {
     out
 }
 
-fn read_ips_file(p: &Path) -> Result<Vec<u8>, String> {
+fn read_ips_file(p: &Path) -> AppResult<Vec<u8>> {
     let mut d = Vec::new();
     File::open(p).map_err(|e| e.to_string())?.read_to_end(&mut d).map_err(|e| e.to_string())?;
     if d.len() < 8 || &d[0..5] != b"PATCH" {
@@ -73,7 +74,7 @@ fn read_ips_file(p: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Apply an IPS patch to a rom buffer.
-fn apply_ips_bytes(rom: &mut Vec<u8>, ips: &[u8]) -> Result<(), String> {
+fn apply_ips_bytes(rom: &mut Vec<u8>, ips: &[u8]) -> AppResult<()> {
     let mut i = 5usize;
     while i + 3 <= ips.len() {
         let off = ((ips[i] as usize) << 16) | ((ips[i + 1] as usize) << 8) | (ips[i + 2] as usize);
@@ -171,7 +172,7 @@ pub fn apply_ips(
     detail_roms: &[(String, u32, String, String)], // (name, crc, merge, region)
     cloneof: &str,
     romof: &str,
-) -> Result<Value, String> {
+) -> AppResult<Value> {
     let infos = list_ips(mame_dir, machine);
     if infos.is_empty() {
         return Err("no ips patches for this machine".into());

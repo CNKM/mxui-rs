@@ -138,20 +138,22 @@ pub fn db_path() -> PathBuf {
 }
 
 pub fn load() -> Config {
-    let p = config_path();
-    if let Ok(s) = std::fs::read_to_string(&p) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
-            if let Ok(mut c) = serde_json::from_value::<Config>(v.clone()) {
-                c.normalize();
-                // 旧配置里没有 names_list 字段：沿用 MAME 目录里已有的名称列表（老用户升级后名称不丢）
-                if v.get("names_list").is_none() && c.names_list.is_empty() {
-                    c.names_list = detect_names_list(&c.mame_dir);
-                }
-                return c;
-            }
-        }
+    match std::fs::read_to_string(config_path()) {
+        Ok(s) => parse_config(&s).unwrap_or_default(),
+        Err(_) => Config::default(),
     }
-    Config::default()
+}
+
+/// Parse a config.json string: fill defaults for missing fields, normalize out-of-range values
+/// and migrate old configs (no `names_list` key -> reuse the name list already in the MAME dir).
+fn parse_config(s: &str) -> Option<Config> {
+    let v = serde_json::from_str::<serde_json::Value>(s).ok()?;
+    let mut c = serde_json::from_value::<Config>(v.clone()).ok()?;
+    c.normalize();
+    if v.get("names_list").is_none() && c.names_list.is_empty() {
+        c.names_list = detect_names_list(&c.mame_dir);
+    }
+    Some(c)
 }
 
 /// 旧配置迁移：MAME 目录（ui.ini 同级）里直接放着的游戏名称列表文件。
@@ -246,5 +248,57 @@ impl Config {
     }
     pub fn dir(&self) -> PathBuf {
         PathBuf::from(&self.mame_dir)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mxui-rs-cfg-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn missing_fields_use_defaults_and_values_normalize() {
+        let c = parse_config(r#"{"lang":"fr","view":"weird","icon_size":9999}"#).unwrap();
+        assert_eq!(c.lang, "zh");
+        assert_eq!(c.view, "list");
+        assert_eq!(c.icon_size, ICON_MAX);
+        assert_eq!(c.mame_exe, "mame.exe");
+        assert_eq!(c.port, 17890);
+    }
+
+    #[test]
+    fn invalid_json_falls_back_to_default() {
+        assert!(parse_config("{not json").is_none());
+        assert!(parse_config("[1,2]").is_none()); // an array is not a Config
+    }
+
+    #[test]
+    fn old_config_without_names_list_detects_the_file_in_the_mame_dir() {
+        let d = temp_dir("mig");
+        std::fs::write(d.join("mame_cn.lst"), "x").unwrap();
+        let json = format!(r#"{{"mame_dir":{:?}}}"#, d.to_string_lossy().replace('\\', "\\\\"));
+        let c = parse_config(&json).unwrap();
+        assert_eq!(c.names_list, "mame_cn.lst");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn names_list_in_config_is_never_overwritten_by_migration() {
+        let d = temp_dir("keep");
+        std::fs::write(d.join("mame_cn.lst"), "x").unwrap();
+        let json = format!(
+            r#"{{"mame_dir":{:?},"names_list":""}}"#,
+            d.to_string_lossy().replace('\\', "\\\\")
+        );
+        let c = parse_config(&json).unwrap();
+        assert_eq!(c.names_list, "");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

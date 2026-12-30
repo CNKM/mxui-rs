@@ -8,12 +8,15 @@ mod art;
 mod audit;
 mod config;
 mod dats;
+mod error;
 mod db;
 mod folders;
 mod i18n;
 mod ips;
 mod library;
 mod listxml;
+mod lock;
+mod logging;
 mod mameini;
 mod pinyin;
 mod run;
@@ -68,6 +71,7 @@ fn attach_parent_console() {
 }
 
 fn main() {
+    logging::install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     // GUI-subsystem build: only attach to the parent console when explicitly asked (mxui-rs --console ...)
     #[cfg(windows)]
@@ -121,6 +125,7 @@ fn main() {
         }
     }
     let _ = config::save(&cfg);
+    logging::log(format!("start mxui-rs {} mame_dir={:?} names_list={:?}", config::VERSION, cfg.mame_dir, cfg.names_list));
     // --port is a per-run override only: never persist it into config.json
     if let Some(p) = port_override {
         cfg.port = p;
@@ -170,6 +175,7 @@ fn main() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("runtime error: {}", e);
+                logging::log(format!("tokio runtime error: {}", e));
                 return;
             }
         };
@@ -181,6 +187,7 @@ fn main() {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Err(e) = st_db.db.init() {
                     eprintln!("db init failed: {}", e);
+                    logging::log(format!("db init failed: {}", e));
                 }
             })
             .await;
@@ -241,7 +248,7 @@ fn main() {
 
     if open_window {
         let (saved, maximized) = {
-            let c = st.cfg.read().unwrap();
+            let c = crate::lock::rd(&st.cfg);
             let g = if c.win_w > 0 && c.win_h > 0 {
                 Some((c.win_x, c.win_y, c.win_w, c.win_h))
             } else {
@@ -252,9 +259,9 @@ fn main() {
         let st_close = st.clone();
         // closing the window exits the process: save the window geometry and stop a running game
         let on_close: Box<dyn FnMut(Option<shell::Geom>, bool)> = Box::new(move |geom, maxed| {
-            let _save = st_close.save_lock.lock().unwrap();
+            let _save = crate::lock::lk(&st_close.save_lock);
             {
-                let mut c = st_close.cfg.write().unwrap();
+                let mut c = crate::lock::wr(&st_close.cfg);
                 let mut dirty = false;
                 if let Some((x, y, w, h)) = geom {
                     c.win_x = x;

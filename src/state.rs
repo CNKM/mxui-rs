@@ -36,8 +36,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn reset_mame_context(&self) {
-        let cfg = self.cfg.read().unwrap().clone();
-        *self.art.write().unwrap() = art::ArtStore::new(cfg.dir(), cfg.art_dirs.clone());
+        let cfg = crate::lock::rd(&self.cfg).clone();
+        *crate::lock::wr(&self.art) = art::ArtStore::new(cfg.dir(), cfg.art_dirs.clone());
     }
 }
 
@@ -59,6 +59,7 @@ pub fn set_audit_error(st: &AppState, msg: impl Into<String>) {
         p.cur = 0;
         p.total = 0;
         p.msg = msg.into();
+        crate::logging::log(format!("audit error: {}", p.msg));
     }
 }
 
@@ -70,5 +71,6 @@ pub fn set_error(st: &AppState, msg: impl Into<String>) {
         p.cur = 0;
         p.total = 0;
         p.msg = msg.into();
+        crate::logging::log(format!("background error: {}", p.msg));
     }
 }

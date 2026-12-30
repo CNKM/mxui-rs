@@ -4,6 +4,7 @@
 //! first and the system proxy (automatic proxy / WPAD) is the fallback, so the check works whether
 //! or not a proxy is running. The feed URL can be
 //! overridden with `MXUI_RS_UPDATE_URL` for testing against a local feed.
+use crate::error::AppResult;
 
 use crate::state::AppState;
 use serde::Serialize;
@@ -54,7 +55,7 @@ pub fn spawn_check(st: Arc<AppState>) {
 /// Ask GitHub for the latest release and update the shared state.
 pub fn check_now(st: &Arc<AppState>) {
     {
-        let mut u = st.update.lock().unwrap();
+        let mut u = crate::lock::lk(&st.update);
         if u.status == "downloading" || u.status == "ready" {
             return;
         }
@@ -73,7 +74,7 @@ pub fn check_now(st: &Arc<AppState>) {
     let mut body: Vec<u8> = Vec::new();
     let got = http_get(&feed, &headers, &mut |b| body.extend_from_slice(b));
 
-    let mut u = st.update.lock().unwrap();
+    let mut u = crate::lock::lk(&st.update);
     u.current = cur.clone();
     u.checked_at = crate::db::now_secs();
     match got {
@@ -81,11 +82,13 @@ pub fn check_now(st: &Arc<AppState>) {
         Ok((code, _)) => {
             u.status = "error".into();
             u.error = crate::tr!("更新源返回 HTTP {}", code);
+            crate::logging::log(format!("update check failed: {}", u.error));
             return;
         }
         Err(e) => {
             u.status = "error".into();
-            u.error = e;
+            u.error = e.to_string();
+            crate::logging::log(format!("update check failed: {}", u.error));
             return;
         }
     }
@@ -94,6 +97,7 @@ pub fn check_now(st: &Arc<AppState>) {
         Err(e) => {
             u.status = "error".into();
             u.error = crate::tr!("解析更新信息失败: {}", e);
+            crate::logging::log(format!("update check failed: {}", u.error));
             return;
         }
     };
@@ -132,9 +136,9 @@ pub fn check_now(st: &Arc<AppState>) {
 }
 
 /// Kick off the download + swap + restart on a worker thread.
-pub fn spawn_apply(st: Arc<AppState>) -> Result<(), String> {
+pub fn spawn_apply(st: Arc<AppState>) -> AppResult<()> {
     {
-        let u = st.update.lock().unwrap();
+        let u = crate::lock::lk(&st.update);
         if !u.available {
             return Err(crate::i18n::t("当前没有可用更新").into());
         }
@@ -144,18 +148,19 @@ pub fn spawn_apply(st: Arc<AppState>) -> Result<(), String> {
     }
     std::thread::spawn(move || {
         if let Err(e) = do_apply(&st) {
+            crate::logging::log(format!("update apply failed: {}", e));
             if let Ok(mut u) = st.update.lock() {
                 u.status = "error".into();
-                u.error = e;
+                u.error = e.to_string();
             }
         }
     });
     Ok(())
 }
 
-fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
+fn do_apply(st: &Arc<AppState>) -> AppResult<()> {
     let (url, size) = {
-        let mut u = st.update.lock().unwrap();
+        let mut u = crate::lock::lk(&st.update);
         u.status = "downloading".into();
         u.downloaded = 0;
         u.error.clear();
@@ -175,7 +180,7 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
     let got = std::fs::metadata(&newp).map(|m| m.len()).unwrap_or(0);
     if got < 100_000 || (size > 0 && got != size) {
         let _ = std::fs::remove_file(&newp);
-        return Err(crate::tr!("下载不完整（{} / {} 字节）", got, size));
+        return Err((crate::tr!("下载不完整（{} / {} 字节）", got, size)).into());
     }
     let mut head = [0u8; 2];
     {
@@ -199,16 +204,16 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
     if let Err(e) = std::fs::rename(&newp, &exe) {
         let _ = std::fs::rename(&old, &exe);
         let _ = std::fs::remove_file(&newp);
-        return Err(crate::tr!("替换失败: {}", e));
+        return Err((crate::tr!("替换失败: {}", e)).into());
     }
     {
-        let mut u = st.update.lock().unwrap();
+        let mut u = crate::lock::lk(&st.update);
         u.downloaded = got;
         u.status = "ready".into();
     }
 
     // restart: the new process waits for this one to let go of the port
-    let port = st.cfg.read().unwrap().port;
+    let port = crate::lock::rd(&st.cfg).port;
     let _ = crate::run::kill_running(&st.run);
     let mut args: Vec<String> = Vec::new();
     let mut skip = false;
@@ -231,7 +236,7 @@ fn do_apply(st: &Arc<AppState>) -> Result<(), String> {
         cmd.creation_flags(0x0000_0008); // DETACHED_PROCESS
     }
     if let Err(e) = cmd.spawn() {
-        return Err(crate::tr!("新版本已就位，但自动重启失败，请手动重新打开: {}", e));
+        return Err((crate::tr!("新版本已就位，但自动重启失败，请手动重新打开: {}", e)).into());
     }
     std::thread::sleep(Duration::from_millis(400));
     std::process::exit(0);
@@ -244,7 +249,7 @@ fn download_asset(
     url: &str,
     newp: &std::path::Path,
     size: u64,
-) -> Result<u64, String> {
+) -> AppResult<u64> {
     use std::io::{Seek, SeekFrom};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -266,7 +271,7 @@ fn download_asset(
                 .is_ok();
             if created {
                 {
-                    let mut u = st.update.lock().unwrap();
+                    let mut u = crate::lock::lk(&st.update);
                     u.threads = parts as u32;
                     u.downloaded = 0;
                 }
@@ -279,7 +284,7 @@ fn download_asset(
                     let path = newp.to_path_buf();
                     let headers = format!("{}Range: bytes={}-{}\r\n", base_headers, start, end);
                     let done = done.clone();
-                    hs.push(std::thread::spawn(move || -> Result<u64, String> {
+                    hs.push(std::thread::spawn(move || -> AppResult<u64> {
                         let mut f = std::fs::OpenOptions::new()
                             .write(true)
                             .open(&path)
@@ -300,12 +305,12 @@ fn download_asset(
                             }
                         });
                         if let Some(e) = werr {
-                            return Err(e);
+                            return Err(e.into());
                         }
                         res?;
                         let want = end - start + 1;
                         if got != want {
-                            return Err(crate::tr!("分片不完整 {}/{}", got, want));
+                            return Err((crate::tr!("分片不完整 {}/{}", got, want)).into());
                         }
                         Ok(got)
                     }));
@@ -325,7 +330,7 @@ fn download_asset(
                 for h in hs {
                     match h.join() {
                         Ok(Ok(n)) => total += n,
-                        Ok(Err(e)) => err = Some(e),
+                        Ok(Err(e)) => err = Some(e.to_string()),
                         Err(_) => err = Some(crate::i18n::t("下载线程异常").into()),
                     }
                 }
@@ -342,7 +347,7 @@ fn download_asset(
 
     // single stream fallback
     {
-        let mut u = st.update.lock().unwrap();
+        let mut u = crate::lock::lk(&st.update);
         u.threads = 1;
         u.downloaded = 0;
     }
@@ -369,11 +374,11 @@ fn download_asset(
     });
     drop(f);
     if let Some(e) = werr {
-        return Err(e);
+        return Err(e.into());
     }
     match res {
         Ok((200, _)) => Ok(total),
-        Ok((code, _)) => Err(crate::tr!("下载失败：HTTP {}", code)),
+        Ok((code, _)) => Err((crate::tr!("下载失败：HTTP {}", code)).into()),
         Err(e) => Err(e),
     }
 }
@@ -383,7 +388,7 @@ fn download_asset(
 /// Fetch `url` without pinning the route: direct first, then through the system proxy when the
 /// direct attempt fails before any byte arrived (so `sink` never sees a half response).
 #[cfg(windows)]
-fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> Result<(u32, u64), String> {
+fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> AppResult<(u32, u64)> {
     use windows::Win32::Networking::WinHttp::*;
     let mut wrote = false;
     let res = {
@@ -398,7 +403,7 @@ fn http_get(url: &str, headers: &str, sink: &mut dyn FnMut(&[u8])) -> Result<(u3
         Err(direct) if wrote => Err(direct),
         Err(direct) => match http_get_via(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 8000, url, headers, sink) {
             Ok(v) => Ok(v),
-            Err(proxy) => Err(crate::tr!("{}（系统代理：{}）", direct, proxy)),
+            Err(proxy) => Err((crate::tr!("{}（系统代理：{}）", direct, proxy)).into()),
         },
     }
 }
@@ -410,7 +415,7 @@ fn http_get_via(
     url: &str,
     headers: &str,
     sink: &mut dyn FnMut(&[u8]),
-) -> Result<(u32, u64), String> {
+) -> AppResult<(u32, u64)> {
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::*;
 
@@ -462,7 +467,7 @@ fn http_get_via(
         let pathw = wide(path);
         let connect = Handle(WinHttpConnect(session.0, PCWSTR(hostw.as_ptr()), port, 0));
         if connect.0.is_null() {
-            return Err(crate::tr!("无法连接 {}", host));
+            return Err((crate::tr!("无法连接 {}", host)).into());
         }
         let verbw = wide("GET");
         let req = Handle(WinHttpOpenRequest(
@@ -531,6 +536,6 @@ fn http_get_via(
 }
 
 #[cfg(not(windows))]
-fn http_get(_url: &str, _headers: &str, _sink: &mut dyn FnMut(&[u8])) -> Result<(u32, u64), String> {
+fn http_get(_url: &str, _headers: &str, _sink: &mut dyn FnMut(&[u8])) -> AppResult<(u32, u64)> {
     Err(crate::i18n::t("自动更新仅支持 Windows").into())
 }

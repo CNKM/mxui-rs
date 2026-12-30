@@ -1,3 +1,4 @@
+use crate::error::AppResult;
 use rusqlite::params;
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -208,7 +209,7 @@ pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) ->
                     }
                     done.fetch_add(1, Ordering::Relaxed);
                 }
-                parts.lock().unwrap().push(local);
+                crate::lock::lk(&parts).push(local);
             });
         }
         loop {
@@ -278,7 +279,7 @@ pub fn run_audit(
     sample_dirs: &[PathBuf],
     prebuilt: Option<PrebuiltIndex>,
     progress: &dyn Fn(&str, usize, usize),
-) -> Result<(), String> {
+) -> AppResult<()> {
     let idx = match prebuilt {
         Some(p) => {
             // Built in the background while listxml / DAT import was running: keep reporting
@@ -429,7 +430,7 @@ pub fn run_audit(
                             available,
                         });
                     }
-                    out_mu.lock().unwrap().extend(local);
+                    crate::lock::lk(&out_mu).extend(local);
                 });
             }
         });
