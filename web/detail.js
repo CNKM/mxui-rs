@@ -1,5 +1,5 @@
 /* detail panel, lightbox, launching games, IPS patches */
-import { $, $$, esc, fmtSize, api, apiPost } from './util.js';
+import { $, $$, esc, fmtSize, api, apiPost, copyText } from './util.js';
 import { T } from './i18n.js';
 import { S } from './state.js';
 import { toast, openModal, closeModal } from './ui.js';
@@ -106,11 +106,40 @@ function renderDetail() {
   $('#d-rate-down').addEventListener('click', () => rateDetail(-1));
   $('#d-rate-up').addEventListener('click', () => rateDetail(1));
   $$('.d-tab', $('#detail-inner')).forEach((b) => b.addEventListener('click', () => { detailUi.tab = b.dataset.tab; $$('.d-tab', $('#detail-inner')).forEach((x) => x.classList.toggle('active', x === b)); renderDetailBody(); }));
+  // paths are copy-on-click links (ROM tab / any other [data-copy] rendered inside the panel)
+  $('#d-body').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (b) copyPath(b.dataset.copy);
+  });
   renderDetailBody();
 }
 
 function tabBtn(id, label) {
   return `<button class="d-tab ${detailUi.tab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`;
+}
+
+// a path rendered as a link: clicking it copies the path (no separate copy button)
+function pathLink(v) {
+  return `<button type="button" class="path-link" data-copy="${esc(v)}" title="${T('复制路径')}">${esc(v)}</button>`;
+}
+async function copyPath(v) {
+  if (await copyText(v)) toast(T('已复制路径'), v, 'ok');
+  else toast(T('复制失败'), '', 'err');
+}
+
+// ROM tab: fill the 「游戏文件」 row with the machine's ROM zip (found through mame.ini's rompath)
+async function fillRomLocation(name, body) {
+  let loc = null;
+  try { loc = await api('/api/ips/' + encodeURIComponent(name)); } catch { /* leave the placeholder */ }
+  if (S.selected !== name) return;
+  const v = body.querySelector('#rom-loc-v');
+  if (!v) return;
+  if (loc && loc.game_file) {
+    v.outerHTML = pathLink(loc.game_file);
+  } else {
+    v.textContent = T('未找到 ROM 文件（rompath 里没有这个机台的 zip）');
+    v.classList.add('none');
+  }
 }
 
 /* ---------------- gallery (art tab) ---------------- */
@@ -312,7 +341,8 @@ function renderDetailBody() {
       const [t, c, tip] = ST[s === 0 ? 0 : s === 1 ? 1 : 2];
       return `<span class="${c}" title="${tip}">${t}</span>`;
     };
-    let html = `<div class="sec-title">ROM (${roms.length})</div>`;
+    let html = `<div class="path-row" id="rom-loc"><span class="path-row-k">${T('游戏文件')}</span><span class="path-row-v" id="rom-loc-v">${T('查找中…')}</span></div>`;
+    html += `<div class="sec-title">ROM (${roms.length})</div>`;
     if (roms.length) {
       html += `<div class="rom-list">`;
       for (const r of roms) {
@@ -337,6 +367,7 @@ function renderDetailBody() {
       html += `<div class="sec-title">${T('采样音效 (')}${samples.length})</div><div class="tag-list">${samples.map((s) => `<span class="tag">${esc(s)}</span>`).join('')}</div>`;
     }
     body.innerHTML = html;
+    fillRomLocation(d.name, body);
     return;
   }
 
@@ -444,6 +475,34 @@ $('#lightbox-prev').addEventListener('click', (e) => { e.stopPropagation(); ligh
 $('#lightbox-next').addEventListener('click', (e) => { e.stopPropagation(); lightboxStep(1); });
 $('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
 
+/* copy the picture on screen to the system clipboard: PNG stays as is, other formats go through a canvas */
+async function lightboxPngBlob() {
+  const img = $('#lightbox-img');
+  const src = img.currentSrc || img.src;
+  if (!src) return null;
+  const res = await fetch(src);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const blob = await res.blob();
+  if (blob.type === 'image/png') return blob;
+  const bmp = await window.createImageBitmap(blob);
+  const cv = document.createElement('canvas');
+  cv.width = bmp.width; cv.height = bmp.height;
+  cv.getContext('2d').drawImage(bmp, 0, 0);
+  return await new Promise((resolve) => cv.toBlob(resolve, 'image/png'));
+}
+async function copyLightboxImage() {
+  try {
+    const blob = await lightboxPngBlob();
+    if (!blob) throw new Error(T('图片尚未加载'));
+    if (!navigator.clipboard || !navigator.clipboard.write || !window.ClipboardItem) throw new Error(T('当前环境不支持写剪贴板'));
+    await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+    toast(T('已复制图片'), T('可以直接粘贴到聊天或文档里分享'), 'ok');
+  } catch (e) {
+    toast(T('复制失败'), `${e.message || ''} · ${T('也可以右键图片选「复制图片」')}`, 'err');
+  }
+}
+$('#lightbox-copy').addEventListener('click', (e) => { e.stopPropagation(); copyLightboxImage(); });
+
 // detail hero image fallback (replaces the inline onerror attribute): title -> snap -> hidden
 document.addEventListener('error', (e) => {
   const img = e.target;
@@ -511,27 +570,99 @@ function openRunAdvance(name) {
 }
 
 /* ---------------- IPS ---------------- */
+// One dialog for the whole patch story: where the game's ROM is, where patches live, picking a
+// downloaded .ips (saved into MAME's ips/<machine>/ folder), applying, reverting and launching.
 async function openIps(name) {
-  let data = { patches: [] };
-  try { data = await api('/api/ips/' + encodeURIComponent(name)); } catch { /* no patches */ }
-  const patches = data.patches || [];
-  const list = patches.length
-    ? patches.map((p) => `<div class="form-row"><div class="fl">${esc(p.title || p.file)}<small>${esc(p.file)}${p.crc ? ' · crc ' + esc(p.crc) : ''}</small></div></div>`).join('')
-    : `<div class="muted">${T('在 {a} 或 {b} 中没有找到补丁文件。', { a: `<span class="mono">ips/${esc(name)}/*.ips</span>`, b: `<span class="mono">ips/${esc(name)}.dat</span>` })}</div>`;
+  let data = { patches: [], game_file: '', ips_dir: '', cache_zip: '' };
+  try { data = await api('/api/ips/' + encodeURIComponent(name)); } catch { /* empty dialog */ }
+  const st = {
+    patches: data.patches || [],
+    game_file: data.game_file || '',
+    ips_dir: data.ips_dir || '',
+    cache_zip: data.cache_zip || '',
+    pending: null,
+  };
   const html = `
   <div class="modal-head"><h3>${T('IPS 补丁 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" data-modal-close>×</button></div>
-  <div class="modal-body">${list}
-    <div class="muted" style="margin-top:10px">${T('应用补丁会生成')} <span class="mono">ipscache/roms/${esc(name)}.zip</span>${T('，下次启动该游戏时自动以补丁版 ROM 运行（')}<span class="mono">-rompath</span> ${T('前置）。')}</div>
+  <div class="modal-body">
+    <p class="ips-lead">${T('IPS 补丁是玩家制作的改版 / 汉化补丁（.ips 文件）。点「选择补丁文件…」选中下载好的补丁，再点「应用补丁」：会自动放进 MAME 的 ips 目录并生成补丁版 ROM，下次启动自动生效。')}</p>
+    ${st.game_file
+      ? `<div class="path-row"><span class="path-row-k">${T('游戏文件')}</span>${pathLink(st.game_file)}</div>`
+      : `<div class="path-row"><span class="path-row-k">${T('游戏文件')}</span><span class="path-row-v none">${T('未找到 ROM 文件（rompath 里没有这个机台的 zip）')}</span></div>`}
+    ${st.ips_dir ? `<div class="path-row"><span class="path-row-k">${T('补丁目录')}</span>${pathLink(st.ips_dir)}</div>` : ''}
+    <div class="ips-list" id="ips-list"></div>
+    <div class="ips-picked hidden" id="ips-picked"></div>
+    <div class="ips-note hidden" id="ips-note"></div>
   </div>
-  <div class="modal-foot"><button class="btn ghost" data-modal-close>${T('关闭')}</button><button class="btn primary" id="ips-apply" ${patches.length ? '' : 'disabled'}>${T('应用补丁')}</button></div>`;
+  <div class="modal-foot">
+    <button class="btn ghost" data-modal-close>${T('关闭')}</button>
+    <button class="btn ghost hidden" id="ips-clear">${T('还原原版')}</button>
+    <button class="btn ghost" id="ips-pick">${T('选择补丁文件…')}</button>
+    <button class="btn primary" id="ips-apply" disabled>${T('应用补丁')}</button>
+    <button class="btn primary hidden" id="ips-run">${T('立即启动')}</button>
+  </div>
+  <input type="file" id="ips-file" accept=".ips" hidden>`;
   const m = openModal(html);
-  m.querySelector('#ips-apply').addEventListener('click', async () => {
-    const btn = m.querySelector('#ips-apply');
-    btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${T('应用中…')}`;
-    try {
-      const r = await apiPost('/api/ips/apply', { name });
-      toast(T('IPS 补丁已应用'), `${T('应用')} ${r.applied} ${T('个补丁，写入')} ${r.written} ${T('个 ROM →')} ${r.zip}`, 'ok');
-      closeModal();
-    } catch (e) { toast(T('应用失败'), e.message, 'err'); btn.disabled = false; btn.textContent = T('应用补丁'); }
+  const listEl = m.querySelector('#ips-list'), pickedEl = m.querySelector('#ips-picked'), noteEl = m.querySelector('#ips-note');
+  const applyBtn = m.querySelector('#ips-apply'), clearBtn = m.querySelector('#ips-clear'), runBtn = m.querySelector('#ips-run'), fileInp = m.querySelector('#ips-file');
+  const render = () => {
+    listEl.innerHTML = st.patches.length
+      ? st.patches.map((p) => {
+        const name = p.title || p.file;
+        const sub = [p.title && p.title !== p.file ? p.file : '', p.crc ? 'crc ' + p.crc : ''].filter(Boolean).join(' · ');
+        return `<div class="ips-item"><b>${esc(name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+      }).join('')
+      : `<div class="muted">${T('还没有补丁文件：点下面的「选择补丁文件…」选一个下载好的 .ips 补丁。')}</div>`;
+    pickedEl.classList.toggle('hidden', !st.pending);
+    pickedEl.innerHTML = st.pending ? `${T('已选择：')}<b>${esc(st.pending.name)}</b> <span class="muted">${fmtSize(st.pending.size)}</span>` : '';
+    noteEl.classList.toggle('hidden', !st.cache_zip);
+    noteEl.innerHTML = st.cache_zip ? `${T('补丁版 ROM 已生效：')}<span class="mono">${esc(st.cache_zip)}</span>` : '';
+    clearBtn.classList.toggle('hidden', !st.cache_zip);
+    runBtn.classList.toggle('hidden', !st.cache_zip);
+    applyBtn.classList.toggle('hidden', !!st.cache_zip && !st.pending);
+    applyBtn.disabled = !(st.patches.length || st.pending);
+  };
+  render();
+  m.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (b) copyPath(b.dataset.copy);
   });
+  m.querySelector('#ips-pick').addEventListener('click', () => fileInp.click());
+  fileInp.addEventListener('change', () => {
+    st.pending = fileInp.files && fileInp.files[0] ? fileInp.files[0] : null;
+    render();
+  });
+  applyBtn.addEventListener('click', async () => {
+    applyBtn.disabled = true; applyBtn.innerHTML = `<span class="spinner"></span> ${T('应用中…')}`;
+    try {
+      if (st.pending) {
+        const q = 'name=' + encodeURIComponent(name) + '&filename=' + encodeURIComponent(st.pending.name);
+        const r = await fetch('/api/ips/import?' + q, { method: 'POST', body: st.pending });
+        if (!r.ok) {
+          let msg = r.status + ' ' + r.statusText;
+          try { const j = await r.json(); if (j.error) msg = j.error; } catch { /* not json */ }
+          throw new Error(msg);
+        }
+        st.pending = null; fileInp.value = '';
+        const fresh = await api('/api/ips/' + encodeURIComponent(name));
+        st.patches = fresh.patches || []; st.cache_zip = fresh.cache_zip || '';
+      }
+      const r = await apiPost('/api/ips/apply', { name });
+      st.cache_zip = r.zip || '';
+      toast(T('IPS 补丁已应用'), `${T('应用')} ${r.applied} ${T('个补丁，写入')} ${r.written} ${T('个 ROM →')} ${r.zip}`, 'ok');
+    } catch (e) { toast(T('应用失败'), e.message, 'err'); }
+    applyBtn.innerHTML = T('应用补丁');
+    render();
+  });
+  clearBtn.addEventListener('click', async () => {
+    clearBtn.disabled = true;
+    try {
+      await apiPost('/api/ips/clear', { name });
+      st.cache_zip = '';
+      toast(T('已还原原版'), T('下次启动会运行原始 ROM'), 'ok');
+    } catch (e) { toast(T('还原失败'), e.message, 'err'); }
+    clearBtn.disabled = false;
+    render();
+  });
+  runBtn.addEventListener('click', () => { closeModal(); runMachine(name); });
 }

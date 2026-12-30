@@ -341,6 +341,13 @@ impl ArtStore {
     }
 
     fn candidates(machine: &str, idx: u32) -> Vec<String> {
+        // a machine name is a plain identifier: never let it step outside the art folders
+        if machine.is_empty()
+            || machine.contains("..")
+            || machine.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        {
+            return Vec::new();
+        }
         let m = machine.to_ascii_lowercase();
         let mut v = Vec::new();
         if idx == 0 {
@@ -386,7 +393,8 @@ impl ArtStore {
                 if let Some(zm) = ki.zips.get(zi) {
                     if let Ok(mut ar) = zm.lock() {
                         if let Ok(mut f) = ar.by_index(ei) {
-                            let mut buf = Vec::with_capacity(f.size() as usize);
+                            // don't trust a declared size blindly (a corrupt zip could claim gigabytes)
+                            let mut buf = Vec::with_capacity(f.size().min(64 << 20) as usize);
                             if f.read_to_end(&mut buf).is_ok() {
                                 let mime = mime_of(&cand);
                                 return Some((buf, mime));

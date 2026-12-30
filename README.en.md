@@ -17,13 +17,13 @@ A GUI shell for MAME: one `mxui-rs.exe` file. Open it to browse, search and filt
 - **First-run guide**: auto-detects the MAME folder, or asks you to choose one — the folder picker marks folders that contain `mame.exe`, and a wrong folder is reported right away. Every build stage (reading the machine list / writing the database / DAT files / indexing ROM zips / verifying ROMs) shows numeric progress, and on failure shows the reason with Retry or Open settings.
 - **Browse & search**: list and cover-grid views (virtual scrolling); search covers Chinese names, English names, ROM names, manufacturers and pinyin initials (`三国战纪` → `sgzj`).
 - **Filter folders**: sidebar groups for Library (All / Favorites / Playable / Missing ROM), Machine Type, Driver Status, Features, Original / Clone, Manufacturer, Year, Players, Display, Resolution, Refresh rate, Channels, Controller, CPU, plus custom `folders/*.ini`; groups start collapsed, click the arrow to expand.
-- **Details & artwork**: the right panel shows artwork (cover / title / screenshot / cabinet / flyer / control panel…), overview, info (history / mameinfo / command / gameinit / story…) and ROM verification results with machine specs; artwork opens in a large view.
-- **Random pick**: the top card picks a random machine (from the search results while searching); tune its Rating with 👍 / 👎 (-10 to 10) — higher scores are picked more often.
+- **Details & artwork**: the right panel shows artwork (cover / title / screenshot / cabinet / flyer / control panel…), overview, info (history / mameinfo / command / gameinit / story…) and ROM verification results with machine specs; artwork opens in a large view, where Copy image puts it on the clipboard.
+- **Random pick**: the top card picks a random machine (from the search results while searching); tune its Rating with 👍 / 👎 (-10 to 10) — higher scores are picked more often; click the card to open its details.
 - **Launch games**: one-click launch with `-rompath` added automatically; advanced launch supports save / snapshot / playback / output dirs, software name and extra arguments; the game window is brought to front.
 - **mame.ini editor**: 318 options with Chinese descriptions, grouped as Common / Display / Audio / Input / Paths / System / All, searchable, with automatic backup before saving.
 - **ROM verification**: verifies zips under rompath using merge / cloneof / romof rules, counting playable, complete, missing ROM, bad ROM and CHD; the window cannot be closed while verifying; results refresh the list.
 - **Favorites**: a star on each game row and grid card — click to favorite, click again to remove (without changing the selection or launching); favorites are a filter folder.
-- **IPS patches**: `ips/<machine>/*.ips` and `ips/<machine>.dat` are packed into a patch package automatically and applied on next launch.
+- **IPS patches**: the ✦ button on the details panel opens the patch dialog — it shows the game ROM file and the patch folder (click a path to copy it), lists existing patches, lets you import and apply a local .ips file, or revert to the original in one click; `ips/<machine>/*.ips` and `ips/<machine>.dat` are packed into a patch package automatically and applied on next launch (or launch right away with Launch now).
 - **Auto-update**: checks GitHub for a new version in the background after start, shows a prompt, then downloads (multi-threaded chunks) → replaces → restarts; a badge after the version in Settings → About does the same.
 - **Interface language**: Settings → General → Language offers 中文 / English, applied right after saving (both the UI and backend messages switch). The language files are `data\lang\zh.json` and `en.json` (Chinese source text → translation) and can be edited directly; missing keys fall back to the built-in defaults.
 - **Game names list**: Settings → General → Game names list picks a name table in any language (e.g. `mame_cn.lst`); the file is copied into the MAME folder and `system_names` is written to `ui.ini` (MAME shows those names on launch). Clearing it restores MAME's built-in names. Changing the list re-imports only the names (with a progress dialog), not the DATs.
@@ -155,7 +155,7 @@ SQLite tables: `machines` (one row per machine: name / Chinese and English names
 | POST | `/api/last-folder` `{folder}` | remember the current folder (restored on next start) |
 | GET | `/api/random?folder=&q=&mt=&rt=&ds=&ct=&me=&st=&chd=` | random machine (follows the current folder / search / filters, weighted by rating, returns `{name, score}`) |
 | POST | `/api/random/rate` `{name, delta}` | rating ±1 (clamped to -10..10) |
-| GET | `/api/ips/{name}` / POST `/api/ips/apply` | IPS patch list / apply |
+| GET | `/api/ips/{name}` / POST `/api/ips/apply` / POST `/api/ips/import?name=&filename=` / POST `/api/ips/clear` | IPS patch list / apply / import and apply (body is the .ips bytes, max 16 MB) / revert to original |
 | GET | `/api/update` | update state (current/latest version, notes, asset URL, download progress) |
 | POST | `/api/update/check` | check for updates now |
 | POST | `/api/update/apply` | start download, replace and restart |

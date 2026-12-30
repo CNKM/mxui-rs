@@ -222,9 +222,9 @@ pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) ->
         }
     });
     let mut zips: HashMap<String, HashMap<String, (u32, u64)>> = HashMap::new();
-    for part in parts.into_inner().unwrap() {
+    for part in crate::lock::lk(&parts).iter() {
         for (k, v) in part {
-            zips.entry(k).or_insert(v);
+            zips.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
     ZipIndex { zips }
@@ -434,14 +434,14 @@ pub fn run_audit(
                 });
             }
         });
-        let out = out_mu.into_inner().unwrap();
+        let out = crate::lock::lk(&out_mu);
         {
             let tx = c.transaction().map_err(|e| e.to_string())?;
             {
                 let mut ust = tx
                     .prepare("UPDATE machines SET roms_good=?1, roms_bad=?2, chds_good=?3, samples_ok=?4, available=?5, audited=1 WHERE id=?6")
                     .map_err(|e| e.to_string())?;
-                for r in &out {
+                for r in out.iter() {
                     ust.execute(params![r.roms_good, r.roms_bad, r.chds_good, r.samples_ok, r.available, r.id])
                         .map_err(|e| e.to_string())?;
                 }

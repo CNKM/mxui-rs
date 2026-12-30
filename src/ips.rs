@@ -33,7 +33,11 @@ fn parse_ips_dat(path: &Path) -> Vec<IpsInfo> {
         }
         let parts: Vec<&str> = t.split_whitespace().collect();
         if parts.len() >= 2 {
-            let file = parts[0].to_string();
+            // keep only the file name: a .dat entry must never point outside the ips folder
+            let file = parts[0].rsplit(['/', '\\']).next().unwrap_or("").to_string();
+            if file.is_empty() || file == "." || file == ".." {
+                continue;
+            }
             let crc = parts[1].trim_start_matches("0x").to_lowercase();
             out.push(IpsInfo { title: title.clone(), file, crc });
         }
@@ -41,8 +45,20 @@ fn parse_ips_dat(path: &Path) -> Vec<IpsInfo> {
     out
 }
 
+/// Machine names reach the filesystem as `ips/<machine>/` and `ipscache/roms/<machine>.zip`:
+/// reject anything that could step outside those folders (path separators, drive / wildcard chars).
+fn valid_machine_name(machine: &str) -> bool {
+    !machine.is_empty()
+        && !machine.contains("..")
+        && !machine.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !machine.chars().any(|c| c.is_control())
+}
+
 pub fn list_ips(mame_dir: &Path, machine: &str) -> Vec<IpsInfo> {
     let mut out = Vec::new();
+    if !valid_machine_name(machine) {
+        return out;
+    }
     let ips = mame_dir.join("ips");
     let dat = ips.join(format!("{}.dat", machine));
     if dat.is_file() {
@@ -68,9 +84,72 @@ fn read_ips_file(p: &Path) -> AppResult<Vec<u8>> {
     let mut d = Vec::new();
     File::open(p).map_err(|e| e.to_string())?.read_to_end(&mut d).map_err(|e| e.to_string())?;
     if d.len() < 8 || &d[0..5] != b"PATCH" {
-        return Err("not an IPS file".into());
+        return Err(crate::tr!("不是有效的 IPS 补丁文件").into());
     }
     Ok(d)
+}
+
+/// Find the game's ROM zip in the rompath dirs: own set first, then clone / parent set.
+pub fn find_game_zip(rom_dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
+    for n in names {
+        if n.is_empty() {
+            continue;
+        }
+        if let Some(p) = find_zip_path(rom_dirs, n) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Store a user-picked `.ips` file under `<mame_dir>/ips/<machine>/`; returns the saved file name.
+/// The raw upload is validated (IPS magic) and its name is reduced to a safe `<stem>.ips`.
+pub fn save_ips_file(mame_dir: &Path, machine: &str, filename: &str, data: &[u8]) -> AppResult<String> {
+    let machine = machine.trim();
+    if !valid_machine_name(machine) {
+        return Err(crate::tr!("机台名不合法").into());
+    }
+    let raw = filename.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let stem = raw.rsplit_once('.').map(|(s, _)| s).unwrap_or(raw).trim();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return Err(crate::tr!("补丁文件名不合法").into());
+    }
+    if !raw.to_ascii_lowercase().ends_with(".ips") {
+        return Err(crate::tr!("只能选择 .ips 补丁文件").into());
+    }
+    if data.len() < 8 || &data[0..5] != b"PATCH" {
+        return Err(crate::tr!("这不是有效的 IPS 补丁文件（缺少 PATCH 文件头）").into());
+    }
+    let clean: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file = format!("{}.ips", clean);
+    let dir = mame_dir.join("ips").join(machine);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(&file), data).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// Remove the patched ROM overlay (`ipscache/roms/<machine>.zip`) so the next launch runs the original set.
+pub fn clear_ips_cache(mame_dir: &Path, machine: &str) -> AppResult<bool> {
+    let machine = machine.trim();
+    if !valid_machine_name(machine) {
+        return Err(crate::tr!("机台名不合法").into());
+    }
+    let p = mame_dir.join("ipscache").join("roms").join(format!("{}.zip", machine));
+    if p.is_file() {
+        std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 /// Apply an IPS patch to a rom buffer.
@@ -173,9 +252,12 @@ pub fn apply_ips(
     cloneof: &str,
     romof: &str,
 ) -> AppResult<Value> {
+    if !valid_machine_name(machine) {
+        return Err(crate::tr!("机台名不合法").into());
+    }
     let infos = list_ips(mame_dir, machine);
     if infos.is_empty() {
-        return Err("no ips patches for this machine".into());
+        return Err(crate::tr!("没有找到补丁文件").into());
     }
     let ips_root = mame_dir.join("ips");
     let mut cands: Vec<String> = vec![machine.to_lowercase()];
@@ -239,7 +321,7 @@ pub fn apply_ips(
         }
     }
     if applied == 0 {
-        return Err("no patch could be applied (missing roms or crc mismatch)".into());
+        return Err(crate::tr!("补丁没有应用到任何 ROM：可能缺少 ROM 文件，或补丁与 ROM 的 CRC 不匹配").into());
     }
 
     // Write ipscache/roms/<machine>.zip with all roms (patched ones replaced)
@@ -272,6 +354,28 @@ pub fn apply_ips(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_ips_file_sanitizes_and_validates() {
+        let dir = std::env::temp_dir().join(format!("mxui-ips-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = b"PATCH\x00\x00\x00\x00\x02\xAA\xBB\x45\x4F\x46";
+        // path components and odd characters in the picked file name are dropped
+        let file = save_ips_file(&dir, "demo", "..\\bad/My Patch.ips", good).expect("saved");
+        assert_eq!(file, "My Patch.ips");
+        assert!(dir.join("ips").join("demo").join(&file).is_file());
+        assert!(save_ips_file(&dir, "demo", "x.txt", good).is_err());
+        assert!(save_ips_file(&dir, "demo", "x.ips", b"nope").is_err());
+        assert!(save_ips_file(&dir, "../x", "x.ips", good).is_err());
+        // clear_ips_cache removes the patched ROM overlay
+        let out = dir.join("ipscache").join("roms");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("demo.zip"), b"zip").unwrap();
+        assert!(clear_ips_cache(&dir, "demo").unwrap());
+        assert!(!out.join("demo.zip").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn ips_bytes_patch_rle_and_eof() {

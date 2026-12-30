@@ -85,9 +85,8 @@ export async function loadHero() {
   const opts = { signal: ac.signal };
   $('#hero').classList.remove('hidden');
   // a new pick is on its way: the game still shown on the card must not be launchable
-  const playBtn = $('#hero-play'), detailBtn = $('#hero-detail');
+  const playBtn = $('#hero-play');
   playBtn.disabled = true;
-  detailBtn.disabled = true;
   try {
     // No search: prefer a playable machine with full ROMs so the hero has art.
     // Searching: pick from the current search/filter result set, so the hero stays relevant and
@@ -114,8 +113,13 @@ export async function loadHero() {
     if (seq !== heroUi.seq) return;
     heroUi.data = d;
     const loc = d.localized || '';
-    $('#hero-title').textContent = loc || d.description || d.name;
-    $('#hero-sub').textContent = loc ? (d.description || '') : '';
+    const title = loc || d.description || d.name;
+    const sub = loc ? (d.description || '') : '';
+    const titleEl = $('#hero-title'), subEl = $('#hero-sub');
+    titleEl.textContent = title;
+    titleEl.title = title; // the title clamps to two lines: hover shows the full name
+    subEl.textContent = sub;
+    subEl.title = sub;
     // a machine flagged not runnable (devices) has no ROM completeness / driver-status chip
     const runnable = d.runnable !== false;
     $('#hero-meta').innerHTML = [
@@ -145,12 +149,16 @@ export async function loadHero() {
     if (seq !== heroUi.seq) return;
     renderHeroStats();
   } catch (e) { /* ignore */ } finally {
-    if (seq === heroUi.seq) { playBtn.disabled = false; detailBtn.disabled = false; }
+    if (seq === heroUi.seq) playBtn.disabled = false;
   }
 }
 $('#hero-play').addEventListener('click', () => { if (heroUi.name) runMachine(heroUi.name); });
-$('#hero-detail').addEventListener('click', () => { if (heroUi.name) selectMachine(heroUi.name); });
 $('#hero-shuffle').addEventListener('click', () => loadHero());
+// the whole featured card is a shortcut to the machine's details; only its buttons keep their own action
+$('#hero').addEventListener('click', (e) => {
+  if (e.target.closest('button')) return;
+  if (heroUi.name) selectMachine(heroUi.name);
+});
 // the 上次运行 tile launches the last run machine directly
 $('#hero-stats').addEventListener('click', (e) => {
   const t = e.target.closest('[data-run]');

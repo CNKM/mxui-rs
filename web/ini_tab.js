@@ -80,9 +80,10 @@ export async function renderIniTab(body) {
         const isCommon = COMMON_KEYS.includes(o.key);
         if (isCommon) cnt.common++;
         cnt[g]++; cnt.all++;
-        secItems.push(`<div class="ini-item" data-key="${esc(o.key)}" data-type="${(META[o.key] || ['text'])[0]}" data-orig="${esc(o.value)}" data-group="${g}"${isCommon ? ' data-common="1"' : ''}>` +
-          `<div class="ini-meta"><div class="ini-name"><code>${esc(o.key)}</code><span class="ini-type">${TYPE_LABEL[(META[o.key] || ['text'])[0]] || T('文本')}</span></div><p class="ini-desc">${esc((META[o.key] || ['text', T('（暂无说明）')])[1] || '')}</p></div>` +
-          `<div class="ini-ctl">${ctlHtml(o.key, o.value)}</div></div>`);
+        // same two-column form rows as the other settings tabs: label column left, control left
+        secItems.push(`<div class="form-row ini-item" data-key="${esc(o.key)}" data-type="${(META[o.key] || ['text'])[0]}" data-orig="${esc(o.value)}" data-group="${g}"${isCommon ? ' data-common="1"' : ''}>` +
+          `<div class="fl"><div class="ini-name"><code>${esc(o.key)}</code><span class="ini-type">${TYPE_LABEL[(META[o.key] || ['text'])[0]] || T('文本')}</span></div><small class="ini-desc">${esc((META[o.key] || ['text', T('（暂无说明）')])[1] || '')}</small></div>` +
+          `${ctlHtml(o.key, o.value)}</div>`);
       }
       items.push(`<div class="ini-section" data-sec="${esc(sec.name)}" data-group="${g}"><h4>${esc(sec.name)}<span class="ini-sec-n">${sec.options.length}</span></h4><div class="ini-grid">${secItems.join('')}</div></div>`);
     }

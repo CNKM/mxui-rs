@@ -1,6 +1,7 @@
 //! Launching MAME, stopping it, ROM audit / retry triggers and IPS patches.
 
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
@@ -115,14 +116,75 @@ pub(super) async fn api_retry(State(st): State<Arc<AppState>>) -> Result<Json<Va
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Everything the IPS dialog shows: the patches found in `<mame>/ips`, the machine's ROM zip
+/// (for the copy-path row), the ips folder and whether a patched ROM overlay is already active.
 pub(super) async fn api_ips_list(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Json<Value> {
-    let list = blocking(move || {
+    let v = blocking(move || {
         let mame_dir = crate::lock::rd(&st.cfg).dir();
-        ips::list_ips(&mame_dir, &name)
+        let patches = ips::list_ips(&mame_dir, &name);
+        let (cloneof, romof) = st
+            .db
+            .machine_detail(&name)
+            .ok()
+            .flatten()
+            .map(|d| {
+                (
+                    d["cloneof"].as_str().unwrap_or("").to_string(),
+                    d["romof"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .unwrap_or_default();
+        let ini = MameIni::load(&mame_dir.join("mame.ini"));
+        let rom_dirs = crate::audit::rom_dirs_from_ini(&ini, &mame_dir);
+        let game_file = ips::find_game_zip(&rom_dirs, &[name.as_str(), cloneof.as_str(), romof.as_str()]);
+        let ips_dir = mame_dir.join("ips").join(&name);
+        let cache_zip = mame_dir.join("ipscache").join("roms").join(format!("{}.zip", name));
+        json!({
+            "patches": patches,
+            "game_file": game_file.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            "ips_dir": ips_dir.to_string_lossy().to_string(),
+            "cache_zip": if cache_zip.is_file() { cache_zip.to_string_lossy().to_string() } else { String::new() },
+        })
     })
     .await
-    .unwrap_or_default();
-    Json(json!({ "patches": list }))
+    .unwrap_or_else(|_| json!({ "patches": [], "game_file": "", "ips_dir": "", "cache_zip": "" }));
+    Json(v)
+}
+
+#[derive(Deserialize)]
+pub(super) struct IpsImportQuery {
+    name: String,
+    filename: String,
+}
+
+/// Save a user-picked `.ips` patch into `<mame_dir>/ips/<machine>/`; the request body is the raw file.
+pub(super) async fn api_ips_import(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<IpsImportQuery>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let file = blocking(move || -> Result<String, ApiError> {
+        let mame_dir = crate::lock::rd(&st.cfg).dir();
+        ips::save_ips_file(&mame_dir, &q.name, &q.filename, &body).map_err(ApiError::bad)
+    })
+    .await??;
+    Ok(Json(json!({ "ok": true, "file": file })))
+}
+
+#[derive(Deserialize)]
+pub(super) struct IpsClearBody {
+    name: String,
+}
+
+/// Remove the patched ROM overlay so the game runs its original set again.
+pub(super) async fn api_ips_clear(State(st): State<Arc<AppState>>, Json(b): Json<IpsClearBody>) -> Result<Json<Value>, ApiError> {
+    let name = b.name.clone();
+    let removed = blocking(move || -> Result<bool, ApiError> {
+        let mame_dir = crate::lock::rd(&st.cfg).dir();
+        ips::clear_ips_cache(&mame_dir, &name).map_err(ApiError::bad)
+    })
+    .await??;
+    Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
 #[derive(Deserialize)]

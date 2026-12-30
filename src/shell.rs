@@ -248,6 +248,7 @@ pub fn run(
     let built = wry::WebViewBuilder::new_with_web_context(&mut ctx)
         .with_url(url)
         .with_transparent(true)
+        .with_clipboard(true) // allow navigator.clipboard (copy image / copy path)
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(format!("window.__WIN_MAX = {};", maximized))
         .with_ipc_handler(move |req: wry::http::Request<String>| {

@@ -173,6 +173,9 @@ impl Db {
                 |r| {
                     let detail: String = r.get(38)?;
                     let mut v: Value = serde_json::from_str(&detail).unwrap_or_else(|_| json!({}));
+                    if !v.is_object() {
+                        v = json!({});
+                    }
                     let obj = v.as_object_mut().unwrap();
                     obj.insert("name".into(), json!(r.get::<_, String>(0)?));
                     obj.insert("description".into(), json!(r.get::<_, String>(1)?));

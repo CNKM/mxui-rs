@@ -18,7 +18,8 @@ import './settings.js';
 // behave like a native app window: no browser right-click menu (inputs keep it for copy/paste)
 document.addEventListener('contextmenu', (e) => {
   const t = e.target;
-  if (t && t.closest && t.closest('input, textarea, [contenteditable="true"]')) return;
+  // the lightbox image keeps the native menu: 「复制图片」 is the fallback when the clipboard button is blocked
+  if (t && t.closest && t.closest('input, textarea, [contenteditable="true"], #lightbox-img')) return;
   e.preventDefault();
 });
 // WebView2 cannot open new windows, so any external http(s) link goes to the system browser

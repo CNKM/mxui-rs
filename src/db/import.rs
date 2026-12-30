@@ -104,7 +104,8 @@ fn prepare_machine_rows(machines: &[Machine], cn: &HashMap<String, String>) -> V
             });
         }
     });
-    slots.into_inner().unwrap().into_iter().map(|x| x.unwrap_or_default()).collect()
+    let mut g = crate::lock::lk(&slots);
+    g.drain(..).map(|x| x.unwrap_or_default()).collect()
 }
 
 impl Db {

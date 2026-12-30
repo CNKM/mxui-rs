@@ -19,7 +19,7 @@
       <img class="brand-mark" src="/static/icon.png" alt="MXUI-RS">
       <div class="brand-text">
         <b>MXUI<span>·RS</span></b>
-        <small class="app-ver">v1.8.2</small>
+        <small class="app-ver">v1.8.5</small>
       </div>
     </div>
 
@@ -50,6 +50,8 @@
     </aside>
 
     <section class="stage">
+      <div class="work">
+      <div class="list-col">
       <div id="hero" class="hero glass">
         <div class="hero-art" id="hero-art"></div>
         <div class="hero-scrim"></div>
@@ -60,7 +62,6 @@
           <div class="hero-meta" id="hero-meta"></div>
           <div class="hero-actions">
             <button class="btn primary big" id="hero-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span data-i18n>立即游玩</span></button>
-            <button class="btn ghost" id="hero-detail" data-i18n>查看详情</button>
             <button class="btn ghost" id="hero-shuffle" title="从当前列表（跟随搜索与筛选）随机换一台" data-i18n-title><svg viewBox="0 0 24 24" class="stroke" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3.6"/><circle cx="8.6" cy="8.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="8.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="8.6" cy="15.4" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="15.4" r="1.15" fill="currentColor" stroke="none"/></svg><span data-i18n>换一个</span></button>
             <div class="hero-rate" id="hero-rate" title="好玩度（-10 ~ 10，默认 0）：大拇指朝上 +1，朝下 -1；越高，随机精选越容易抽到它；越低越难抽到，可以为负数" data-i18n-title>
               <span class="rate-label" data-i18n>好玩度</span>
@@ -73,8 +74,6 @@
         <div class="hero-stats" id="hero-stats"></div>
       </div>
 
-      <div class="work">
-      <div class="list-col">
       <div class="list-bar" id="list-bar">
         <div class="list-tools">
           <button type="button" class="cur-folder" id="cur-folder" title="当前分类" data-i18n-title></button>
@@ -150,7 +149,10 @@
     <button class="lightbox-nav next" id="lightbox-next" data-i18n-aria aria-label="下一张">›</button>
     <img id="lightbox-img" alt="">
     <div class="lightbox-bar">
-      <div class="lightbox-cap" id="lightbox-cap"></div>
+      <div class="lightbox-cap-row">
+        <div class="lightbox-cap" id="lightbox-cap"></div>
+        <button type="button" class="btn ghost tiny" id="lightbox-copy" data-i18n>复制图片</button>
+      </div>
       <div class="lightbox-thumbs" id="lightbox-thumbs"></div>
     </div>
   </div>

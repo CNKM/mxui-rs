@@ -131,9 +131,18 @@ async fn static_file(Path(path): Path<String>) -> Result<Response, ApiError> {
 /// refuse requests whose Host is not loopback (DNS rebinding) or that carry a foreign Origin
 /// (a web page trying to reach the local server from another site).
 async fn local_only(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    // exact host match (port stripped): `127.0.0.1.evil.example` must not pass as loopback
     let loopback = |s: &str| {
-        let s = s.to_ascii_lowercase();
-        s.starts_with("127.0.0.1") || s.starts_with("localhost") || s.starts_with("[::1]")
+        let s = s.trim().to_ascii_lowercase();
+        let host = if let Some(rest) = s.strip_prefix('[') {
+            match rest.split_once(']') {
+                Some((h, _)) => format!("[{}]", h),
+                None => return false,
+            }
+        } else {
+            s.split(':').next().unwrap_or("").to_string()
+        };
+        matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]")
     };
     let host_ok = req
         .headers()
@@ -181,6 +190,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/random/rate", post(games::api_random_rate))
         .route("/api/ips/{name}", get(run::api_ips_list))
         .route("/api/ips/apply", post(run::api_ips_apply))
+        .route(
+            "/api/ips/import",
+            post(run::api_ips_import).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/api/ips/clear", post(run::api_ips_clear))
         .layer(axum::middleware::from_fn(local_only))
         .with_state(state)
 }

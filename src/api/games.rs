@@ -34,6 +34,10 @@ pub(super) struct GamesParams {
 /// every other id is passed through unchanged.
 fn resolve_folder(st: &Arc<AppState>, folder: &str) -> (String, Option<Vec<String>>) {
     if let Some(cf) = folder.strip_prefix("custom:") {
+        // a folder id is a plain file stem: never let it point outside `<mame>/folders`
+        if cf.is_empty() || cf.contains("..") || cf.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+            return ("all".to_string(), Some(Vec::new()));
+        }
         let mame_dir = crate::lock::rd(&st.cfg).dir();
         let path = mame_dir.join("folders").join(format!("{}.ini", cf));
         ("all".to_string(), Some(read_folder_file(&path)))

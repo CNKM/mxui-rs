@@ -38,6 +38,27 @@ export function apiPost(path, body) {
 
 export const getSettings = () => api('/api/settings');
 
+// copy plain text to the clipboard; falls back to the legacy execCommand path when the async API is blocked
+export async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* permission denied: try the legacy path */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch { return false; }
+}
+
 export function htmlToEl(html) {
   const t = document.createElement('template');
   t.innerHTML = html.trim();

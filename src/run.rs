@@ -148,7 +148,7 @@ pub async fn spawn_mame(
     args: Vec<String>,
 ) -> AppResult<Value> {
     {
-        let cur = run_state.current.lock().map_err(|_| "lock".to_string())?;
+        let cur = crate::lock::lk(&run_state.current);
         if let Some(r) = cur.as_ref() {
             return Err((format!("already running: {}", r.name)).into());
         }
@@ -176,65 +176,61 @@ pub async fn spawn_mame(
     }
     let started = now_secs();
     {
-        let mut cur = run_state.current.lock().map_err(|_| "lock".to_string())?;
+        let mut cur = crate::lock::lk(&run_state.current);
         *cur = Some(Running { name: name.clone(), pid, started, args: args.clone() });
     }
     let rs = run_state.clone();
     tokio::spawn(async move {
-        let mut out_buf = String::new();
-        let mut err_buf = String::new();
-        if let Some(mut so) = child.stdout.take() {
-            let mut b = [0u8; 4096];
-            loop {
-                match so.read(&mut b).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if out_buf.len() < 16384 {
-                            out_buf.push_str(&String::from_utf8_lossy(&b[..n]));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(mut se) = child.stderr.take() {
-            let mut b = [0u8; 4096];
-            loop {
-                match se.read(&mut b).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if err_buf.len() < 16384 {
-                            err_buf.push_str(&String::from_utf8_lossy(&b[..n]));
-                        }
-                    }
-                }
-            }
-        }
+        // drain stdout and stderr at the same time: reading one to EOF first would let the other
+        // pipe fill up and block MAME on its own log output
+        let so = child.stdout.take();
+        let se = child.stderr.take();
+        let (out_buf, err_buf) = tokio::join!(
+            async { match so { Some(s) => drain_pipe(s, 16384).await, None => String::new() } },
+            async { match se { Some(s) => drain_pipe(s, 16384).await, None => String::new() } },
+        );
         let code = match child.wait().await {
             Ok(st) => st.code().unwrap_or(-1),
             Err(_) => -1,
         };
-        if let Ok(mut cur) = rs.current.lock() {
+        {
+            let mut cur = crate::lock::lk(&rs.current);
             if let Some(r) = cur.as_ref() {
                 if r.name == name {
                     *cur = None;
                 }
             }
         }
-        if let Ok(mut le) = rs.last_exit.lock() {
-            *le = Some(json!({
-                "name": name,
-                "code": code,
-                "stdout": out_buf,
-                "stderr": err_buf,
-                "at": now_secs(),
-            }));
-        }
+        *crate::lock::lk(&rs.last_exit) = Some(json!({
+            "name": name,
+            "code": code,
+            "stdout": out_buf,
+            "stderr": err_buf,
+            "at": now_secs(),
+        }));
     });
     Ok(json!({ "ok": true, "pid": pid, "args": args }))
 }
 
+/// Read a child pipe to EOF, keeping at most `cap` bytes of text (the rest is drained and dropped).
+async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(mut r: R, cap: usize) -> String {
+    let mut buf = String::new();
+    let mut b = [0u8; 4096];
+    loop {
+        match r.read(&mut b).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    buf.push_str(&String::from_utf8_lossy(&b[..n]));
+                }
+            }
+        }
+    }
+    buf
+}
+
 pub fn kill_running(run_state: &RunState) -> AppResult<Value> {
-    let cur = run_state.current.lock().map_err(|_| "lock".to_string())?;
+    let cur = crate::lock::lk(&run_state.current);
     let r = match cur.as_ref() {
         Some(r) => r,
         None => return Ok(json!({ "ok": false, "msg": "not running" })),
