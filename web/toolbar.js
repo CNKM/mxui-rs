@@ -62,7 +62,6 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ---------------- folder shortcuts / view switch / sort ---------------- */
-$('#btn-available').addEventListener('click', () => setFolder(S.folder === 'available' ? 'all' : 'available'));
 $('#btn-fav').addEventListener('click', () => setFolder(S.folder === 'favorite' ? 'all' : 'favorite'));
 $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
   S.view = b.dataset.view;

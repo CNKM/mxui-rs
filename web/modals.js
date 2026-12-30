@@ -43,7 +43,7 @@ const auditModal = createProgressModal({
       return;
     }
     ui.showResult(T('校验结果'), `<div class="ar-grid">
-      <div class="ar-item"><span>${T('可运行')}</span><b>${fmtNum(sm.available)}</b><small>/ ${fmtNum(sm.machines)} ${T('台')}</small></div>
+      <div class="ar-item"><span>${T('ROM 完整')}</span><b>${fmtNum(sm.available)}</b><small>/ ${fmtNum(sm.machines)} ${T('台')}</small></div>
       <div class="ar-item"><span>${T('ROM 完整')}</span><b>${fmtNum(sm.roms_good)}</b><small>/ ${fmtNum(sm.roms_total)}</small></div>
       <div class="ar-item"><span>${T('缺 ROM')}</span><b>${fmtNum(sm.missing)}</b><small>${T('台')}</small></div>
       <div class="ar-item"><span>${T('坏 ROM')}</span><b>${fmtNum(sm.bad)}</b><small>${T('台')}</small></div>
@@ -59,7 +59,7 @@ onState((st, prog) => {
   if (st.audit_at && auditUi.auditAt !== undefined && st.audit_at !== auditUi.auditAt) {
     const sm = st.audit_summary;
     if (sm && !auditModal.state.open) {
-      toast(T('ROM 校验完成'), `${T('可运行')} ${fmtNum(sm.available)} ${T('台 /')} ${fmtNum(sm.machines)} ${T('台 · ROM 完整')} ${fmtNum(sm.roms_good)}/${fmtNum(sm.roms_total)} ${T('· 缺 ROM')} ${fmtNum(sm.missing)} ${T('台 · 坏 ROM')} ${fmtNum(sm.bad)} ${T('台')}`, 'ok');
+      toast(T('ROM 校验完成'), `${T('ROM 完整')} ${fmtNum(sm.available)} ${T('台 /')} ${fmtNum(sm.machines)} ${T('台 · ROM 完整')} ${fmtNum(sm.roms_good)}/${fmtNum(sm.roms_total)} ${T('· 缺 ROM')} ${fmtNum(sm.missing)} ${T('台 · 坏 ROM')} ${fmtNum(sm.bad)} ${T('台')}`, 'ok');
     }
   }
   if (st.audit_at) auditUi.auditAt = st.audit_at;

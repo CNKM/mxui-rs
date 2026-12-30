@@ -78,7 +78,7 @@ fn main() {
     if args.iter().any(|a| a == "--console") {
         attach_parent_console();
     }
-    let mut cfg = config::load();
+    let (mut cfg, config_warning) = config::load();
     i18n::ensure_files();
     i18n::set_lang(&cfg.lang);
     let mut no_open = false;
@@ -147,14 +147,14 @@ fn main() {
         art: RwLock::new(art_store),
         run: Arc::new(run::RunState::default()),
         progress: Mutex::new(Progress::default()),
-        busy: AtomicBool::new(false),
+        work: std::sync::atomic::AtomicU8::new(state::WORK_IDLE),
         pending_rebuild: AtomicBool::new(false),
-        auditing: AtomicBool::new(false),
         started: db::now_secs(),
         folders_cache: Mutex::new(None),
         update: Mutex::new(Default::default()),
         art_warm_gen: std::sync::atomic::AtomicU64::new(0),
         save_lock: Mutex::new(()),
+        config_warning,
     });
     // check GitHub for a newer release in the background (the UI polls /api/update)
     update::spawn_check(st.clone());

@@ -121,18 +121,16 @@ pub fn warm_caches(st: Arc<AppState>) {
     let key = folders_key(&st, &mame_dir);
     let cached = crate::lock::lk(&st.folders_cache).as_ref().map(|(k, _)| k.clone());
     if cached.as_deref() != Some(key.as_str()) {
-        let v = build_folders(&st, &mame_dir);
-        *crate::lock::lk(&st.folders_cache) = Some((key, v));
+        if let Ok(v) = build_folders(&st, &mame_dir) {
+            *crate::lock::lk(&st.folders_cache) = Some((key, v));
+        }
     }
 }
 
 /// Builds the whole folder tree from a single sequential pass over `machines`
 /// (one table scan + Rust-side aggregation instead of ~25 SQL GROUP BY queries).
-pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
-    let c = match st.db.conn() {
-        Ok(c) => c,
-        Err(_) => return json!({ "folders": [] }),
-    };
+pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Result<Value, String> {
+    let c = st.db.conn().map_err(|e| e.to_string())?;
     let mut total = 0i64;
     let mut available = 0i64;
     let mut mtype_c: HashMap<i64, i64> = HashMap::new();
@@ -154,13 +152,15 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
     let sql = "SELECT mtype,drv_status,isbios,has_chd,has_sw,savestate,ismechanical,has_sample,isdevice,cloneof,\
                manufacturer,sourcefile,year,players,disp_type,disp_rotate,disp_w,disp_h,refresh,channels,ctrl,cpus,available \
                FROM machines";
-    if let Ok(mut stmt) = c.prepare(sql) {
-        if let Ok(mut rows) = stmt.query([]) {
-            loop {
-                let r = match rows.next() {
-                    Ok(Some(r)) => r,
-                    _ => break,
-                };
+    {
+        let mut stmt = c.prepare(sql).map_err(|e| e.to_string())?;
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        loop {
+            let r = match rows.next() {
+                Ok(Some(r)) => r,
+                Ok(None) => break,
+                Err(e) => return Err(e.to_string()),
+            };
                 total += 1;
                 let gi = |i: usize| -> i64 { r.get::<_, i64>(i).unwrap_or(0) };
                 let gs = |i: usize| -> String { r.get::<_, String>(i).unwrap_or_default() };
@@ -244,19 +244,18 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
                 if gi(22) != 0 {
                     available += 1;
                 }
-            }
         }
     }
     let unavailable = total - available;
     let fav: i64 = c
         .query_row("SELECT COUNT(*) FROM machines WHERE name IN (SELECT name FROM favorites)", [], |r| r.get(0))
-        .unwrap_or(0);
+        .map_err(|e| e.to_string())?;
 
     let mut top: Vec<Value> = Vec::new();
     top.push(node("all", "全部游戏", "All games", total));
     top.push(node("favorite", "收藏夹", "Favorites", fav));
-    top.push(node("available", "可运行 (ROM 完整)", "Available", available));
-    top.push(node("unavailable", "缺少 ROM", "Unavailable", unavailable));
+    top.push(node("available", "ROM 完整", "ROM OK", available));
+    top.push(node("unavailable", "ROM 不完整", "ROM incomplete", unavailable));
 
     let type_kids: Vec<Value> = num_counts(mtype_c)
         .into_iter()
@@ -392,7 +391,7 @@ pub fn build_folders(st: &Arc<AppState>, mame_dir: &std::path::Path) -> Value {
         top.push(node_kids_count("group:custom", "自定义文件夹", "Custom folders", kids, union.len() as i64));
     }
 
-    json!({ "folders": top, "total": total, "favorites": st.db.favorites() })
+    Ok(json!({ "folders": top, "total": total, "favorites": st.db.favorites() }))
 }
 
 #[cfg(test)]

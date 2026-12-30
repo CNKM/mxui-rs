@@ -4,8 +4,7 @@ import { T, LANG_CODE } from './i18n.js';
 import { S, UI, ICON_MIN, ICON_MAX, ICON_DEFAULT } from './state.js';
 import { toast } from './ui.js';
 import { emitState } from './hooks.js';
-import { reloadList, doRenderVisible, updateResultInfo } from './list.js';
-import { loadHero, renderHeroStats } from './hero.js';
+import { bus } from './bus.js';
 
 export function clampIconSize(v) {
   const n = Math.round(Number(v));
@@ -29,20 +28,6 @@ function setStatus(text, kind = 'ok') {
   const cls = 'pulse-dot' + (kind === 'busy' ? ' busy' : kind === 'err' ? ' err' : '');
   if (d.className !== cls) d.className = cls;
 }
-// right side of the status bar: result count + the selected machine (the shortcut hints are static)
-export function updateStatusInfo() {
-  const el = $('#status-info');
-  if (!el) return;
-  const parts = [];
-  if (S.total != null) parts.push(`${fmtNum(S.total)} ${T('个结果')}`);
-  if (S.selected) {
-    let label = S.selected;
-    if (S.detail && S.detail.name === S.selected) label = S.detail.localized || S.detail.description || S.detail.name;
-    parts.push(T('已选：') + label);
-  }
-  el.textContent = parts.join(' · ');
-  el.title = el.textContent;
-}
 
 export const STAGE_LABEL = {
   init: T('正在初始化数据库'),
@@ -63,6 +48,9 @@ const pollUi = {
   lastAuditAt: undefined,
   busy: false,
   running: false,
+  configWarned: false, // config.json startup warning already shown
+  foldersErr: '',      // last folder-load error already toasted (no repeat spam)
+  lastFolderErr: '',   // last "save last folder" error already toasted
 };
 function applyStatus(st) {
   const prog = st.progress || {};
@@ -100,22 +88,27 @@ function applyExit(st, first) {
   pollUi.lastExitAt = st.last_exit.at;
 }
 async function applyCounts(st, first) {
-  // counts changed (import / audit finished)
+  // collect what needs a refresh, then run each refresh at most once per poll (the three
+  // triggers often fire in the same tick: machine count, build finished, audit finished)
+  let needFolders = false, needList = false, needHero = false;
   if (st.machine_count !== pollUi.lastCount) {
     pollUi.lastCount = st.machine_count;
     $('#rail-count').textContent = fmtNum(st.machine_count) + T(' 台');
     $('#rail-build').textContent = st.build ? ('MAME ' + st.build.split(' ')[0]) : 'MAME —';
-    if (!first) { await loadFolders(); reloadList(); }
+    if (!first) { needFolders = true; needList = true; }
   }
   if (st.busy !== pollUi.busy) {
     pollUi.busy = st.busy;
-    if (!st.busy && !first) { await loadFolders(); reloadList(); loadHero(); }
+    if (!st.busy && !first) { needFolders = true; needList = true; needHero = true; }
   }
   // ROM 校验结束：刷新计数（结果弹窗 / toast 由 modals.js 的 onState 钩子负责）
   if (st.audit_at && pollUi.lastAuditAt !== undefined && st.audit_at !== pollUi.lastAuditAt) {
-    await loadFolders(); reloadList(); loadHero();
+    needFolders = true; needList = true; needHero = true;
   }
   if (st.audit_at) pollUi.lastAuditAt = st.audit_at;
+  if (needFolders) await loadFolders();
+  if (needList) bus.reloadList();
+  if (needHero) bus.loadHero();
 }
 
 export async function pollState() {
@@ -129,6 +122,20 @@ export async function pollState() {
     if (first) {
       if (st.version) document.querySelectorAll('.app-ver').forEach((el) => { el.textContent = 'v' + st.version; });
       applyConfigToUi();
+      // the saved exclusions are part of the config: reflect them in the rail + chips right away
+      // (loadFolders may have rendered the rail before this first state poll came back)
+      renderRail();
+      renderFilterChips();
+    }
+    // config.json existed but could not be read/parsed at startup: the broken file was backed
+    // up and defaults are in use — tell the user once
+    if (st.config_warning && !pollUi.configWarned) {
+      pollUi.configWarned = true;
+      const w = st.config_warning;
+      const msg = w.kind === 'parse'
+        ? T('config.json 无法解析，已备份为 {file} 并恢复默认设置', { file: w.detail || '' })
+        : T('读取 config.json 失败：{err}', { err: w.detail || '' });
+      toast(T('配置已恢复默认'), msg, 'err');
     }
     const prog = st.progress || {};
     applyStatus(st);
@@ -161,6 +168,7 @@ document.addEventListener('visibilitychange', () => {
 export function applyConfigToUi() {
   const cfg = S.cfg || {};
   S.view = cfg.view === 'grid' ? 'grid' : 'list';
+  S.excluded = Array.isArray(cfg.excluded) ? cfg.excluded.filter((x) => typeof x === 'string') : [];
   $$('#view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.view === S.view));
   $('#sort').value = S.sort;
   applyIconSize(cfg.icon_size || ICON_DEFAULT);
@@ -194,8 +202,13 @@ export async function persistSetting(patch) {
   try {
     const cur = await getSettings();
     const r = await apiPost('/api/settings', Object.assign({}, cur, patch));
-    if (r && r.ok && S.cfg) Object.assign(S.cfg, patch);
-    return !!(r && r.ok);
+    if (r && r.ok) {
+      if (S.cfg) Object.assign(S.cfg, patch);
+      if (patch.excluded) S.excluded = patch.excluded.slice();
+      if (r.warning) toast(T('设置已保存'), r.warning, 'err');
+      return true;
+    }
+    return false;
   } catch (e) { toast(T('保存失败'), e.message, 'err'); return false; }
 }
 export async function toggleRail() {
@@ -205,7 +218,7 @@ export async function toggleRail() {
   applyRailState(collapsed);
   if (!collapsed) revealActiveFolder();
   if (S.cfg) S.cfg.rail_collapsed = collapsed;
-  requestAnimationFrame(() => doRenderVisible());
+  requestAnimationFrame(() => bus.doRenderVisible());
   await persistSetting({ rail_collapsed: collapsed });
 }
 
@@ -215,10 +228,15 @@ export async function loadFolders() {
     const data = await api('/api/folders');
     S.folders = data.folders || [];
     S.favSet = new Set(data.favorites || []);
+    pollUi.foldersErr = '';
     renderRail();
-    updateResultInfo();
-    if (S.info) renderHeroStats(); // 收藏 / 可运行 counts
-  } catch { /* ignore */ }
+    bus.updateResultInfo();
+    if (S.info) bus.renderHeroStats(); // 收藏 / ROM 完整 counts
+  } catch (e) {
+    // a failed folder refresh must not look like an empty library: tell the user once per error
+    const msg = (e && e.message) || T('未知错误');
+    if (msg !== pollUi.foldersErr) { pollUi.foldersErr = msg; toast(T('加载分类失败'), msg, 'err'); }
+  }
 }
 
 // folder labels come from the server as a {zh, en} pair: use the i18n dictionary for the
@@ -247,6 +265,38 @@ function railIcon(id) {
 // rail-owned state (search text, expanded groups, "show all" groups)
 const railUi = { query: '', open: new Set(), showAll: new Set() };
 
+// rail nodes that map to a SQL predicate and can therefore be globally excluded (config.excluded)
+const NO_EXCLUDE = new Set(['', 'all', 'group:type', 'group:dump', 'group:clone', 'group:custom']);
+export function canExclude(id) { return !!id && !NO_EXCLUDE.has(id); }
+function isExcluded(id) { return S.excluded.includes(id); }
+function exBtn(id) {
+  const on = isExcluded(id);
+  return `<span class="rail-ex${on ? ' on' : ''}" data-ex="${esc(id)}" role="button" tabindex="-1" title="${on ? T('取消排除') : T('排除该分类（列表与随机都不再出现）')}">⊘</span>`;
+}
+// toggle a global exclusion: saved into config.json (`excluded`) and applied to the list, the
+// random pick and the hero (server-side WHERE), whatever folder is selected
+export async function toggleExclude(id) {
+  if (!canExclude(id)) return;
+  const prev = S.excluded.slice();
+  const i = S.excluded.indexOf(id);
+  if (i >= 0) S.excluded.splice(i, 1); else S.excluded.push(id);
+  if (S.cfg) S.cfg.excluded = S.excluded.slice();
+  renderRail();
+  renderFilterChips();
+  bus.reloadList();
+  bus.loadHero();
+  const ok = await persistSetting({ excluded: S.excluded.slice() });
+  if (!ok) {
+    // saving failed: roll the local state back so the UI keeps matching config.json
+    S.excluded = prev;
+    if (S.cfg) S.cfg.excluded = prev.slice();
+    renderRail();
+    renderFilterChips();
+    bus.reloadList();
+    bus.loadHero();
+  }
+}
+
 function renderRail() {
   const tree = $('#rail-tree');
   const q = railUi.query.trim().toLowerCase();
@@ -257,7 +307,7 @@ function renderRail() {
       if (q && !f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)) && !(f.zh + f.en).toLowerCase().includes(q)) continue;
       const open = railUi.open.has(f.id) || (q && f.children.some((c) => (c.zh + c.en + c.id).toLowerCase().includes(q)));
       html += `<div class="rail-group ${open ? 'open' : ''}" data-gid="${esc(f.id)}">`;
-      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}" data-toggle="${esc(f.id)}"><span class="ri-caret">${RAIL_CARET_SVG}</span><span class="ri-name">${esc(folderLabel(f))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}${isExcluded(f.id) ? ' excluded' : ''}" data-toggle="${esc(f.id)}"><span class="ri-caret">${RAIL_CARET_SVG}</span><span class="ri-name">${esc(folderLabel(f))}</span>${canExclude(f.id) ? exBtn(f.id) : ''}<span class="ri-count">${fmtNum(f.count)}</span></button>`;
       html += `<div class="rail-kids">`;
       let kids = f.children;
       if (q) kids = kids.filter((c) => (c.zh + c.en + c.id).toLowerCase().includes(q));
@@ -265,7 +315,7 @@ function renderRail() {
       const limit = 40;
       const shown = showAll ? kids : kids.slice(0, limit);
       for (const c of shown) {
-        html += `<button class="rail-item ${S.folder === c.id ? 'active' : ''}" data-folder="${esc(c.id)}" title="${esc(c.id)}"><span class="ri-name">${esc(folderLabel(c))}</span><span class="ri-count">${fmtNum(c.count)}</span></button>`;
+        html += `<button class="rail-item ${S.folder === c.id ? 'active' : ''}${isExcluded(c.id) ? ' excluded' : ''}" data-folder="${esc(c.id)}" title="${esc(c.id)}"><span class="ri-name">${esc(folderLabel(c))}</span>${canExclude(c.id) ? exBtn(c.id) : ''}<span class="ri-count">${fmtNum(c.count)}</span></button>`;
       }
       if (!showAll && kids.length > limit) {
         html += `<button class="rail-more" data-more="${esc(f.id)}">+ ${kids.length - limit} ${T('更多')}</button>`;
@@ -273,7 +323,7 @@ function renderRail() {
       html += `</div></div>`;
     } else {
       if (q && !(f.zh + f.en + f.id).toLowerCase().includes(q)) continue;
-      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}" data-folder="${esc(f.id)}"><span class="ri-ico">${railIcon(f.id)}</span><span class="ri-name">${esc(folderLabel(f))}</span><span class="ri-count">${fmtNum(f.count)}</span></button>`;
+      html += `<button class="rail-item ${S.folder === f.id ? 'active' : ''}${isExcluded(f.id) ? ' excluded' : ''}" data-folder="${esc(f.id)}"><span class="ri-ico">${railIcon(f.id)}</span><span class="ri-name">${esc(folderLabel(f))}</span>${canExclude(f.id) ? exBtn(f.id) : ''}<span class="ri-count">${fmtNum(f.count)}</span></button>`;
     }
   }
   tree.innerHTML = html;
@@ -285,6 +335,8 @@ function renderRail() {
 }
 
 $('#rail-tree').addEventListener('click', (e) => {
+  const ex = e.target.closest('[data-ex]');
+  if (ex) { e.preventDefault(); e.stopPropagation(); toggleExclude(ex.dataset.ex); return; }
   const t = e.target.closest('[data-folder],[data-toggle],[data-more]');
   if (!t) return;
   if (t.dataset.toggle) {
@@ -302,20 +354,26 @@ $('#rail-tree').addEventListener('click', (e) => {
 });
 
 export function syncQuickButtons() {
-  const a = $('#btn-available'), f = $('#btn-fav');
-  if (a) a.classList.toggle('active', S.folder === 'available');
+  const f = $('#btn-fav');
   if (f) f.classList.toggle('active', S.folder === 'favorite');
 }
 export function setFolder(id) {
   S.folder = id;
   syncQuickButtons();
   renderRail();
-  reloadList();
-  loadHero();
+  bus.reloadList();
+  bus.loadHero();
   // remember the choice so the next start restores it
   if (S.cfg && S.cfg.last_folder !== id) {
     S.cfg.last_folder = id;
-    apiPost('/api/last-folder', { folder: id }).catch(() => {});
+    apiPost('/api/last-folder', { folder: id }).catch((e) => {
+      // the switch itself worked; only the "remember it" write failed: warn once per error
+      const msg = (e && e.message) || T('未知错误');
+      if (msg !== pollUi.lastFolderErr) {
+        pollUi.lastFolderErr = msg;
+        toast(T('已切换分类，但未能保存到配置'), msg, 'err');
+      }
+    });
   }
 }
 export function findFolder(id) {
@@ -328,7 +386,7 @@ export function findFolder(id) {
 
 // "当前分类" shown in the list bar (before the sort dropdown): the list and the search box
 // only work inside the selected folder, which is invisible once the left rail is collapsed.
-const FOLDER_FALLBACK = { all: T('全部游戏'), favorite: T('收藏夹'), available: T('可运行 (ROM 完整)'), unavailable: T('缺少 ROM') };
+const FOLDER_FALLBACK = { all: T('全部游戏'), favorite: T('收藏夹'), available: T('ROM 完整'), unavailable: T('ROM 不完整') };
 function folderPath(id) {
   for (const f of S.folders) {
     if (f.id === id) return [folderLabel(f)];
@@ -364,6 +422,10 @@ function activeFilterChips() {
   if (f.me !== 3) chips.push({ key: 'me', text: f.me === 1 ? T('仅机械机台') : T('仅非机械') });
   if (f.st !== 3) chips.push({ key: 'st', text: f.st === 1 ? T('仅含采样') : T('仅无采样') });
   if (f.chd !== 3) chips.push({ key: 'chd', text: f.chd === 1 ? T('仅含 CHD') : T('仅无 CHD') });
+  for (const id of S.excluded) {
+    const f2 = findFolder(id);
+    chips.push({ key: 'ex:' + id, text: T('排除：') + (f2 ? folderLabel(f2) : id), warn: true });
+  }
   if (S.q.trim()) chips.push({ key: 'q', text: T('搜索：') + S.q.trim() });
   return chips;
 }
@@ -373,11 +435,12 @@ export function renderFilterChips() {
   const chips = activeFilterChips();
   let html = '';
   for (const c of chips) {
-    html += `<span class="fchip">${esc(c.text)}<button data-chip="${esc(c.key)}">×</button></span>`;
+    html += `<span class="fchip${c.warn ? ' warn' : ''}">${esc(c.text)}<button data-chip="${esc(c.key)}">×</button></span>`;
   }
   box.innerHTML = html;
   box.querySelectorAll('[data-chip]').forEach((b) => b.addEventListener('click', () => {
     const k = b.dataset.chip;
+    if (k.startsWith('ex:')) { toggleExclude(k.slice(3)); return; }
     if (k === 'q') { $('#search').value = ''; S.q = ''; $('.search-wrap').classList.remove('has-text'); }
     else if (k === 'mt') S.filters.mt = 15;
     else if (k === 'rt') S.filters.rt = 3;
@@ -387,7 +450,12 @@ export function renderFilterChips() {
     else if (k === 'st') S.filters.st = 3;
     else if (k === 'chd') S.filters.chd = 3;
     renderFilterChips();
-    reloadList();
-    loadHero();
+    bus.reloadList();
+    bus.loadHero();
   }));
 }
+
+Object.assign(bus, {
+  loadFolders, pollState, setFolder, persistSetting, renderFilterChips, toggleRail,
+  applyConfigToUi, clampIconSize, syncQuickButtons, findFolder, revealActiveFolder, toggleExclude,
+});

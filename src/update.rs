@@ -138,13 +138,18 @@ pub fn check_now(st: &Arc<AppState>) {
 /// Kick off the download + swap + restart on a worker thread.
 pub fn spawn_apply(st: Arc<AppState>) -> AppResult<()> {
     {
-        let u = crate::lock::lk(&st.update);
+        let mut u = crate::lock::lk(&st.update);
         if !u.available {
             return Err(crate::i18n::t("当前没有可用更新").into());
         }
         if u.status == "downloading" || u.status == "ready" {
             return Err(crate::i18n::t("正在更新中").into());
         }
+        // claim the state under the same lock as the check: a second apply request is refused
+        // while the download is queued/running
+        u.status = "downloading".into();
+        u.downloaded = 0;
+        u.error.clear();
     }
     std::thread::spawn(move || {
         if let Err(e) = do_apply(&st) {
@@ -160,10 +165,7 @@ pub fn spawn_apply(st: Arc<AppState>) -> AppResult<()> {
 
 fn do_apply(st: &Arc<AppState>) -> AppResult<()> {
     let (url, size) = {
-        let mut u = crate::lock::lk(&st.update);
-        u.status = "downloading".into();
-        u.downloaded = 0;
-        u.error.clear();
+        let u = crate::lock::lk(&st.update);
         (u.asset_url.clone(), u.asset_size)
     };
     if url.is_empty() {

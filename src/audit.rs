@@ -174,16 +174,25 @@ fn index_zip(p: &Path) -> Option<(String, HashMap<String, (u32, u64)>)> {
 
 /// Build an index of every `*.zip` in the given rom directories (central directory only, fast).
 /// Zips are spread over worker threads; the calling thread reports progress while they run.
+/// Precedence is deterministic: rompath order first, then the file name inside one directory,
+/// so the same archive name in several rom dirs always resolves to the earliest one no matter
+/// how the workers are scheduled.
 pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) -> ZipIndex {
-    let mut files: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(u32, PathBuf)> = Vec::new();
+    let mut prio = 0u32;
     for d in rom_dirs {
-        if let Ok(rd) = std::fs::read_dir(d) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_file() && p.extension().map(|x| x.eq_ignore_ascii_case("zip")).unwrap_or(false) {
-                    files.push(p);
-                }
-            }
+        let mut here: Vec<PathBuf> = match std::fs::read_dir(d) {
+            Ok(rd) => rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().map(|x| x.eq_ignore_ascii_case("zip")).unwrap_or(false))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        here.sort();
+        for p in here {
+            files.push((prio, p));
+            prio = prio.saturating_add(1);
         }
     }
     let total = files.len();
@@ -194,18 +203,26 @@ pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) ->
     let threads = io_worker_count(total);
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
-    let parts: Mutex<Vec<HashMap<String, HashMap<String, (u32, u64)>>>> = Mutex::new(Vec::new());
+    // stem -> (priority of the archive that won, entries)
+    let parts: Mutex<Vec<HashMap<String, (u32, HashMap<String, (u32, u64)>)>>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
-                let mut local: HashMap<String, HashMap<String, (u32, u64)>> = HashMap::new();
+                let mut local: HashMap<String, (u32, HashMap<String, (u32, u64)>)> = HashMap::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= total {
                         break;
                     }
-                    if let Some((stem, map)) = index_zip(&files[i]) {
-                        local.entry(stem).or_insert(map);
+                    let (p, path) = &files[i];
+                    if let Some((stem, map)) = index_zip(path) {
+                        let keep = match local.get(&stem) {
+                            Some((old, _)) => *old > *p,
+                            None => true,
+                        };
+                        if keep {
+                            local.insert(stem, (*p, map));
+                        }
                     }
                     done.fetch_add(1, Ordering::Relaxed);
                 }
@@ -221,12 +238,19 @@ pub fn build_zip_index(rom_dirs: &[PathBuf], progress: &dyn Fn(usize, usize)) ->
             std::thread::sleep(std::time::Duration::from_millis(120));
         }
     });
-    let mut zips: HashMap<String, HashMap<String, (u32, u64)>> = HashMap::new();
+    let mut best: HashMap<String, (u32, HashMap<String, (u32, u64)>)> = HashMap::new();
     for part in crate::lock::lk(&parts).iter() {
-        for (k, v) in part {
-            zips.entry(k.clone()).or_insert_with(|| v.clone());
+        for (k, (p, v)) in part {
+            let keep = match best.get(k) {
+                Some((old, _)) => *old > *p,
+                None => true,
+            };
+            if keep {
+                best.insert(k.clone(), (*p, v.clone()));
+            }
         }
     }
+    let zips: HashMap<String, HashMap<String, (u32, u64)>> = best.into_iter().map(|(k, (_, v))| (k, v)).collect();
     ZipIndex { zips }
 }
 
@@ -471,4 +495,40 @@ pub fn sample_dirs_from_ini(ini: &crate::mameini::MameIni, mame_dir: &Path) -> V
         dirs.push(mame_dir.join("samples"));
     }
     dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_zip(dir: &Path, name: &str, entry: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let f = File::create(dir.join(name)).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts: zip::write::SimpleFileOptions =
+            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zw.start_file(entry, opts).unwrap();
+        zw.write_all(bytes).unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn duplicate_zip_names_follow_rompath_order_not_worker_scheduling() {
+        let base = std::env::temp_dir().join(format!("mxui-rs-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (d1, d2) = (base.join("roms1"), base.join("roms2"));
+        write_zip(&d1, "game.zip", "rom.bin", b"AAAA");
+        write_zip(&d2, "game.zip", "rom.bin", b"BBBBBB");
+        let dirs = vec![d1.clone(), d2.clone()];
+        for _ in 0..5 {
+            let idx = build_zip_index(&dirs, &|_, _| {});
+            let e = idx.zips.get("game").and_then(|m| m.get("rom.bin")).copied().expect("entry");
+            assert_eq!(e.1, 4, "the first rompath directory must win");
+        }
+        let rev = vec![d2.clone(), d1.clone()];
+        let idx = build_zip_index(&rev, &|_, _| {});
+        assert_eq!(idx.zips.get("game").and_then(|m| m.get("rom.bin")).copied().unwrap().1, 6);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

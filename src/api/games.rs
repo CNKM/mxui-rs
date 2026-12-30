@@ -27,6 +27,27 @@ pub(super) struct GamesParams {
     offset: Option<i64>,
     limit: Option<i64>,
     total: Option<i64>,
+    /// JSON array of globally excluded rail-node ids (config.json `excluded`)
+    ex: Option<String>,
+}
+
+/// Global exclusions arrive as one JSON array (`ex=["type:1","dump:2"]`); malformed input is
+/// ignored instead of failing the request. Bounded to 64 ids of at most 200 chars each.
+fn parse_excluded(raw: &Option<String>) -> Vec<String> {
+    let Some(s) = raw.as_deref() else { return Vec::new() };
+    let Ok(list) = serde_json::from_str::<Vec<String>>(s) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for x in list {
+        let t = x.trim().to_string();
+        if t.is_empty() || t.len() > 200 || out.iter().any(|o| o == &t) {
+            continue;
+        }
+        out.push(t);
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out
 }
 
 /// Resolve a folder id for queries: `custom:<name>` becomes folder "all" plus the explicit
@@ -74,6 +95,7 @@ pub(super) async fn api_games(State(st): State<Arc<AppState>>, Query(p): Query<G
         limit: p.limit.unwrap_or(100),
         total: p.total,
         names,
+        excluded: parse_excluded(&p.ex),
     };
     // list queries are full-table scans / sorts: run them on the blocking pool, not on a tokio worker
     let st_db = st.clone();
@@ -101,30 +123,30 @@ pub(super) async fn api_game(State(st): State<Arc<AppState>>, Path(name): Path<S
     }
 }
 
-pub(super) async fn api_game_info(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Json<Value> {
-    blocking(move || st.db.machine_info(&name)).await.unwrap_or(Value::Null).into()
+pub(super) async fn api_game_info(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, ApiError> {
+    let v = blocking(move || st.db.machine_info(&name)).await?.map_err(ApiError::internal)?;
+    Ok(Json(v))
 }
 
-pub(super) async fn api_folders(State(st): State<Arc<AppState>>) -> Json<Value> {
+pub(super) async fn api_folders(State(st): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     // the folder tree is a full scan of `machines` on a cache miss: keep it off the async workers
-    let v = blocking(move || {
+    let v = blocking(move || -> Result<Value, String> {
         let mame_dir = crate::lock::rd(&st.cfg).dir();
         let key = folders::folders_key(&st, &mame_dir);
         if let Some((k, v)) = crate::lock::lk(&st.folders_cache).as_ref() {
             if *k == key {
-                return v.clone();
+                return Ok(v.clone());
             }
         }
-        let v = folders::build_folders(&st, &mame_dir);
+        let v = folders::build_folders(&st, &mame_dir)?;
         *crate::lock::lk(&st.folders_cache) = Some((key, v.clone()));
-        v
+        Ok(v)
     })
-    .await
-    .unwrap_or_else(|_| json!({ "folders": [] }));
-    Json(v)
+    .await??;
+    Ok(Json(v))
 }
 
-pub(super) async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Json<Value> {
+pub(super) async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<GamesParams>) -> Result<Json<Value>, ApiError> {
     let raw_folder = p.folder.clone().unwrap_or_else(|| "all".into());
     let (folder, names) = resolve_folder(&st, &raw_folder);
     let text = p.q.clone().unwrap_or_default();
@@ -135,6 +157,7 @@ pub(super) async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<
         || p.me.is_some()
         || p.st.is_some()
         || p.chd.is_some();
+    let excluded = parse_excluded(&p.ex);
     let q = GamesQuery {
         folder: folder.clone(),
         q: text.clone(),
@@ -151,23 +174,25 @@ pub(super) async fn api_random(State(st): State<Arc<AppState>>, Query(p): Query<
         limit: 1,
         total: None,
         names,
+        excluded: excluded.clone(),
     };
     // Search / filters / every folder except the plain library ones follow the list (same WHERE
-    // as /api/games); the plain hero mode keeps the curated playable-machine pick.
+    // as /api/games); the plain hero mode keeps the curated playable-machine pick. Exclusions
+    // apply to both paths.
     let plain = q.names.is_none() && matches!(folder.as_str(), "all" | "available" | "favorite");
     let st_db = st.clone();
-    let (name, score) = blocking(move || {
+    let (name, score) = blocking(move || -> Result<(Option<String>, i64), String> {
         let name = if plain && text.trim().is_empty() && !has_filters {
-            st_db.db.random_machine(&folder)
+            st_db.db.random_machine(&folder, &excluded)?
         } else {
-            st_db.db.random_machine_in(&q)
+            st_db.db.random_machine_in(&q)?
         };
         let score = name.as_deref().map(|n| st_db.db.rating(n)).unwrap_or(0);
-        (name, score)
+        Ok((name, score))
     })
-    .await
-    .unwrap_or((None, 0));
-    Json(json!({ "name": name, "score": score }))
+    .await?
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "name": name, "score": score })))
 }
 
 #[derive(Deserialize)]
@@ -179,6 +204,10 @@ pub(super) struct RateBody {
 /// Raise/lower the 好玩度 (-10..=10, default 0, may go negative) of a machine: delta = +1 (thumb up) / -1 (thumb down). Higher score = more
 /// likely to be picked by 随机精选, lower = less likely.
 pub(super) async fn api_random_rate(State(st): State<Arc<AppState>>, Json(b): Json<RateBody>) -> Result<Json<Value>, ApiError> {
+    // one thumb click = +-1; anything else is a client bug and could overflow the score
+    if b.delta != 1 && b.delta != -1 {
+        return Err(ApiError::bad("delta must be -1 or 1"));
+    }
     let (name, delta) = (b.name, b.delta);
     let score = blocking(move || st.db.adjust_rating(&name, delta)).await?.map_err(ApiError::internal)?;
     Ok(Json(json!({ "ok": true, "score": score })))

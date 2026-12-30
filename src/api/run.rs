@@ -7,7 +7,6 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use super::{blocking, ApiError};
@@ -88,17 +87,17 @@ pub(super) async fn api_audit(State(st): State<Arc<AppState>>) -> Result<Json<Va
             exe.to_string_lossy()
         )));
     }
-    if st.busy.load(Ordering::Relaxed) {
+    if st.busy() {
         return Err(ApiError::conflict(crate::i18n::t("正在准备游戏库，请等建库完成后再校验 ROM。")));
     }
-    if st.auditing.load(Ordering::Relaxed) {
+    if st.auditing() {
+        return Err(ApiError::conflict(crate::i18n::t("正在校验 ROM，请稍候。")));
+    }
+    if !crate::spawn_audit(st.clone()) {
         return Err(ApiError::conflict(crate::i18n::t("正在校验 ROM，请稍候。")));
     }
     // clear a previous failure right away so the audit dialog does not flash the old error
     crate::set_progress(&st, "roms-index", 0, 0);
-    if !crate::spawn_audit(st.clone()) {
-        return Err(ApiError::conflict(crate::i18n::t("正在校验 ROM，请稍候。")));
-    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -118,37 +117,31 @@ pub(super) async fn api_retry(State(st): State<Arc<AppState>>) -> Result<Json<Va
 
 /// Everything the IPS dialog shows: the patches found in `<mame>/ips`, the machine's ROM zip
 /// (for the copy-path row), the ips folder and whether a patched ROM overlay is already active.
-pub(super) async fn api_ips_list(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Json<Value> {
-    let v = blocking(move || {
+pub(super) async fn api_ips_list(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, ApiError> {
+    let v = blocking(move || -> Result<Value, ApiError> {
         let mame_dir = crate::lock::rd(&st.cfg).dir();
         let patches = ips::list_ips(&mame_dir, &name);
-        let (cloneof, romof) = st
-            .db
-            .machine_detail(&name)
-            .ok()
-            .flatten()
-            .map(|d| {
-                (
-                    d["cloneof"].as_str().unwrap_or("").to_string(),
-                    d["romof"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .unwrap_or_default();
+        let (cloneof, romof) = match st.db.machine_detail(&name).map_err(ApiError::internal)? {
+            Some(d) => (
+                d["cloneof"].as_str().unwrap_or("").to_string(),
+                d["romof"].as_str().unwrap_or("").to_string(),
+            ),
+            None => (String::new(), String::new()),
+        };
         let ini = MameIni::load(&mame_dir.join("mame.ini"));
         let rom_dirs = crate::audit::rom_dirs_from_ini(&ini, &mame_dir);
         let game_file = ips::find_game_zip(&rom_dirs, &[name.as_str(), cloneof.as_str(), romof.as_str()]);
         let ips_dir = mame_dir.join("ips").join(&name);
         let cache_zip = mame_dir.join("ipscache").join("roms").join(format!("{}.zip", name));
-        json!({
+        Ok(json!({
             "patches": patches,
             "game_file": game_file.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
             "ips_dir": ips_dir.to_string_lossy().to_string(),
             "cache_zip": if cache_zip.is_file() { cache_zip.to_string_lossy().to_string() } else { String::new() },
-        })
+        }))
     })
-    .await
-    .unwrap_or_else(|_| json!({ "patches": [], "game_file": "", "ips_dir": "", "cache_zip": "" }));
-    Json(v)
+    .await??;
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]

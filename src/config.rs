@@ -69,6 +69,8 @@ pub struct Config {
     pub win_h: i32,
     /// Whether the window was maximized when it closed (restored on the next start).
     pub win_max: bool,
+    /// 全局排除的筛选分类 id（左侧栏的 ⊘）：这些分类永远不会出现在列表 / 随机里
+    pub excluded: Vec<String>,
 }
 
 impl Default for Config {
@@ -96,6 +98,7 @@ impl Default for Config {
             win_w: 0,
             win_h: 0,
             win_max: false,
+            excluded: Vec::new(),
         }
     }
 }
@@ -115,6 +118,19 @@ impl Config {
         if self.lang != "en" {
             self.lang = "zh".to_string();
         }
+        // 排除分类：去空白、去重、丢弃过长/空项，最多 64 个
+        let mut ex: Vec<String> = Vec::new();
+        for raw in self.excluded.drain(..) {
+            let s = raw.trim().to_string();
+            if s.is_empty() || s.len() > 200 || ex.iter().any(|x| x == &s) {
+                continue;
+            }
+            ex.push(s);
+            if ex.len() >= 64 {
+                break;
+            }
+        }
+        self.excluded = ex;
     }
 }
 
@@ -137,10 +153,43 @@ pub fn db_path() -> PathBuf {
     config_dir().join("mxui.db")
 }
 
-pub fn load() -> Config {
-    match std::fs::read_to_string(config_path()) {
-        Ok(s) => parse_config(&s).unwrap_or_default(),
-        Err(_) => Config::default(),
+/// A startup problem with config.json: `kind` = "parse" (invalid JSON) or "read" (I/O error),
+/// `detail` = backup file name / error text (shown by the UI once).
+#[derive(Clone, serde::Serialize)]
+pub struct ConfigWarning {
+    pub kind: String,
+    pub detail: String,
+}
+
+pub fn load() -> (Config, Option<ConfigWarning>) {
+    load_from(&config_path())
+}
+
+/// Load a config file. A file that exists but cannot be parsed is renamed to
+/// `config.json.bak-<unix time>` first, so the default config written at startup never
+/// overwrites the user's original settings.
+fn load_from(path: &Path) -> (Config, Option<ConfigWarning>) {
+    match std::fs::read_to_string(path) {
+        Ok(s) => match parse_config(&s) {
+            Some(c) => (c, None),
+            None => {
+                let bak = path.with_file_name(format!("config.json.bak-{}", crate::db::now_secs()));
+                let detail = match std::fs::rename(path, &bak) {
+                    Ok(_) => bak.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    Err(e) => {
+                        crate::logging::log(format!("config backup failed: {}", e));
+                        format!("{}: {}", path.to_string_lossy(), e)
+                    }
+                };
+                crate::logging::log(format!("config.json is not valid JSON; original kept as {}", detail));
+                (Config::default(), Some(ConfigWarning { kind: "parse".into(), detail }))
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), None),
+        Err(e) => {
+            crate::logging::log(format!("config.json read failed: {}", e));
+            (Config::default(), Some(ConfigWarning { kind: "read".into(), detail: e.to_string() }))
+        }
     }
 }
 
@@ -287,6 +336,36 @@ mod tests {
         let c = parse_config(&json).unwrap();
         assert_eq!(c.names_list, "mame_cn.lst");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn corrupt_config_is_backed_up_before_defaults_are_used() {
+        let d = temp_dir("corrupt");
+        let p = d.join("config.json");
+        std::fs::write(&p, "{not json").unwrap();
+        let (c, w) = load_from(&p);
+        assert_eq!(c.port, 17890);
+        let w = w.expect("warning");
+        assert_eq!(w.kind, "parse");
+        assert!(w.detail.starts_with("config.json.bak-"));
+        assert!(d.join(&w.detail).is_file(), "backup keeps the original bytes");
+        assert_eq!(std::fs::read_to_string(d.join(&w.detail)).unwrap(), "{not json");
+        // a missing file is the normal first start: no warning, no backup
+        let (c2, w2) = load_from(&d.join("missing.json"));
+        assert_eq!(c2.port, 17890);
+        assert!(w2.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn excluded_list_is_trimmed_deduped_and_capped() {
+        let mut raw: Vec<String> = vec![" type:1 ".into(), "".into(), "type:1".into(), "x".repeat(300)];
+        raw.extend((0..80).map(|i| format!("dump:{}", i)));
+        let json = serde_json::to_string(&serde_json::json!({ "excluded": raw })).unwrap();
+        let c = parse_config(&json).unwrap();
+        assert_eq!(c.excluded[0], "type:1");
+        assert!(!c.excluded.iter().any(|s| s.is_empty() || s.len() > 200));
+        assert_eq!(c.excluded.len(), 64);
     }
 
     #[test]

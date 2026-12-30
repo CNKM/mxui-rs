@@ -1,12 +1,12 @@
 /* settings modal, game names list import dialog */
-import { $, esc, fmtNum, apiPost } from './util.js';
+import { $, esc, fmtNum, api, apiPost, copyText } from './util.js';
 import { T, LANG_CODE } from './i18n.js';
 import { S, UI, ICON_MIN, ICON_MAX, ICON_DEFAULT } from './state.js';
 import { toast, openModal, closeModal, applyTheme } from './ui.js';
 import { closeCSelect, enhanceControls } from './ui_kit.js';
 import { pollState, applyConfigToUi, loadFolders, clampIconSize, STAGE_LABEL } from './app.js';
 import { onState } from './hooks.js';
-import { renderIniTab, clearIniDraft, openDirPicker, openFilePicker } from './ini_tab.js';
+import { renderIniTab, clearIniDraft, cancelIniTab, openDirPicker, openFilePicker } from './ini_tab.js';
 import { syncAboutBadge, aboutUpdateClick, watchAboutBadge } from './update_ui.js';
 import { reloadList } from './list.js';
 import { createProgressModal } from './progress.js';
@@ -16,7 +16,7 @@ $('#btn-settings').addEventListener('click', () => openSettings());
 function pathStatusText() {
   const i = S.info || {};
   if (!i.mame_exe_exists) return `${T('未找到 mame.exe：')}${i.mame_exe || ''}`;
-  return `MAME ${i.build || '?'} · ${fmtNum(i.machine_count)} ${T('台 · 校验')} ${i.audit_at ? new Date(i.audit_at * 1000).toLocaleString() : T('未校验')}${i.audit_summary ? T(' · 可运行 ') + fmtNum(i.audit_summary.available) + T(' 台') : ''}`;
+  return `MAME ${i.build || '?'} · ${fmtNum(i.machine_count)} ${T('台 · 校验')} ${i.audit_at ? new Date(i.audit_at * 1000).toLocaleString() : T('未校验')}${i.audit_summary ? T(' · ROM 完整 ') + fmtNum(i.audit_summary.available) + T(' 台') : ''}`;
 }
 export async function openSettings(tab = 'general') {
   const cfg = S.cfg || {};
@@ -27,11 +27,12 @@ export async function openSettings(tab = 'general') {
     <button class="modal-tab" data-st="paths">${T('路径')}</button>
     <button class="modal-tab" data-st="ini">${T('MAME 选项')}</button>
     <button class="modal-tab" data-st="appearance">${T('外观')}</button>
+    <button class="modal-tab" data-st="log">${T('日志')}</button>
     <button class="modal-tab" data-st="about">${T('关于')}</button>
   </div>
   <div class="modal-body" id="set-body"></div>
   <div class="modal-foot"><button class="btn ghost" data-modal-close>${T('关闭')}</button><button class="btn primary" id="set-save">${T('保存设置')}</button></div>`;
-  const m = openModal(html, { cls: 'set-modal', onClose: () => { if (S.cfg) applyTheme(S.cfg.theme || 'aurora'); clearIniDraft(); } });
+  const m = openModal(html, { cls: 'set-modal', onClose: () => { if (S.cfg) applyTheme(S.cfg.theme || 'aurora'); clearIniDraft(); cancelIniTab(); } });
   let curTab = tab;
   let iniSave = null;
   const body = m.querySelector('#set-body');
@@ -53,10 +54,11 @@ export async function openSettings(tab = 'general') {
     if (g('#st-mameexe')) draft.mame_exe = g('#st-mameexe').value.trim() || 'mame.exe';
   };
   const renderTab = async () => {
+    cancelIniTab(); // an in-flight ini fetch must not paint into a tab that is no longer active
     iniSave = null;
     m.querySelectorAll('.modal-tab').forEach((b) => b.classList.toggle('active', b.dataset.st === curTab));
     // the save button always reads 保存设置 (no per-tab renaming: it confused people)
-    m.querySelector('#set-save').style.display = curTab === 'about' ? 'none' : '';
+    m.querySelector('#set-save').style.display = (curTab === 'about' || curTab === 'log') ? 'none' : '';
     if (curTab === 'general') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">${T('语言')}<small>${T('界面语言，保存后立即生效')}</small></div><select id="st-lang"><option value="zh">中文</option><option value="en">English</option></select></div>
@@ -80,7 +82,10 @@ export async function openSettings(tab = 'general') {
       <div class="form-row"><div class="fl">${T('MAME 目录')}<small>${T('包含 mame.exe / mame.ini / roms / dats 的目录')}</small></div><div class="ctl-path"><svg class="path-ico" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.6.5-1.1 1.1-1.1h3l1.4 1.5h5.8c.6 0 1.1.5 1.1 1.1v6.1c0 .6-.5 1.1-1.1 1.1H2.9c-.6 0-1.1-.5-1.1-1.1z"/></svg><input id="st-mamedir" type="text" value="${esc(draft.mame_dir || '')}"><button type="button" class="path-browse" id="st-mamedir-browse" title="${T('浏览文件夹…')}">${T('浏览')}</button></div></div>
       <div class="form-row"><div class="fl">${T('MAME 可执行文件')}<small>${T('相对 MAME 目录或绝对路径')}</small></div><input id="st-mameexe" type="text" value="${esc(draft.mame_exe || 'mame.exe')}"></div>
       <div class="form-row"><div class="fl">${T('本机状态')}</div><div class="path-status${S.info && !S.info.mame_exe_exists ? ' bad' : ''}">${esc(pathStatusText())}</div></div>
-      <div class="muted" style="margin-top:8px">${T('数据文件：SQLite 位于')} <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span>${T('。修改 MAME 目录后保存会重建机台索引并重新校验 ROM。')}</div>`;
+      <div class="muted path-note" style="margin-top:8px">
+        <div>${T('数据文件：SQLite 位于')} <span class="mono">${esc(S.info ? S.info.config_dir : '')}</span></div>
+        <div>${T('修改 MAME 目录后保存会重建机台索引并重新校验 ROM。')}</div>
+      </div>`;
       body.querySelector('#st-mamedir-browse').addEventListener('click', () => openDirPicker(body.querySelector('#st-mamedir')));
     } else if (curTab === 'appearance') {
       body.innerHTML = `
@@ -92,6 +97,68 @@ export async function openSettings(tab = 'general') {
     } else if (curTab === 'ini') {
       closeCSelect();
       iniSave = await renderIniTab(body);
+    } else if (curTab === 'log') {
+      closeCSelect();
+      body.innerHTML = `
+      <div class="log-head">
+        <div class="log-meta"><span>${T('日志文件')}</span><b class="mono log-name" id="log-path" role="button" tabindex="0"></b></div>
+        <div class="log-actions"><span class="log-size" id="log-size">${T('读取中…')}</span><button type="button" class="btn ghost sm" id="log-refresh">${T('刷新')}</button><button type="button" class="btn danger sm" id="log-clear">${T('清理日志')}</button></div>
+      </div>
+      <pre class="log-view" id="log-view">${T('读取中…')}</pre>
+      <div class="muted log-note" id="log-note"></div>`;
+      const view = body.querySelector('#log-view');
+      const sizeEl = body.querySelector('#log-size');
+      const noteEl = body.querySelector('#log-note');
+      const pathEl = body.querySelector('#log-path');
+      const copyLogPath = async () => {
+        const full = pathEl.dataset.copy || '';
+        if (!full) return;
+        if (await copyText(full)) toast(T('已复制路径'), full, 'ok');
+        else toast(T('复制失败'), '', 'err');
+      };
+      pathEl.addEventListener('click', copyLogPath);
+      pathEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyLogPath(); }
+      });
+      const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`;
+      const loadLog = async () => {
+        view.textContent = T('读取中…');
+        try {
+          const r = await api('/api/log');
+          const full = r.path || '';
+          pathEl.textContent = full.split(/[\\/]/).filter(Boolean).pop() || 'mxui.log';
+          pathEl.title = full;
+          pathEl.dataset.copy = full;
+          sizeEl.textContent = T('日志大小：') + fmtSize(Number(r.size) || 0);
+          view.textContent = r.content || T('（日志为空）');
+          noteEl.textContent = r.truncated ? T('日志较大，仅显示最后 {n} 的内容', { n: fmtSize(Number(r.limit) || 0) }) : '';
+          view.scrollTop = view.scrollHeight;
+        } catch (e) {
+          view.textContent = T('读取失败：') + ((e && e.message) || e);
+          sizeEl.textContent = '';
+          noteEl.textContent = '';
+        }
+      };
+      const clearBtn = body.querySelector('#log-clear');
+      let armed = false, armTimer = null;
+      const disarm = () => { armed = false; clearTimeout(armTimer); clearBtn.textContent = T('清理日志'); clearBtn.classList.remove('armed'); };
+      clearBtn.addEventListener('click', async () => {
+        if (!armed) {
+          armed = true;
+          clearBtn.textContent = T('再点一次确认清理');
+          clearBtn.classList.add('armed');
+          armTimer = setTimeout(disarm, 3000);
+          return;
+        }
+        disarm();
+        try {
+          const r = await apiPost('/api/log/clear', {});
+          toast(T('日志已清理'), r.freed ? T('已释放 {n}', { n: fmtSize(Number(r.freed) || 0) }) : '', 'ok');
+          await loadLog();
+        } catch (e) { toast(T('清理失败'), (e && e.message) || '', 'err'); }
+      });
+      body.querySelector('#log-refresh').addEventListener('click', loadLog);
+      await loadLog();
     } else if (curTab === 'about') {
       closeCSelect();
       const ver = (S.info && S.info.version) || '';
@@ -106,7 +173,11 @@ export async function openSettings(tab = 'general') {
           <div class="about-row"><span>${T('作者')}</span><b>PeerLessSoul</b></div>
           <div class="about-row"><span>${T('项目地址')}</span><a href="https://github.com/CNKM/mxui-rs">https://github.com/CNKM/mxui-rs</a></div>
         </div>
-        <div class="about-tip">${T('只是 MAME 的 GUI 外壳：需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。')}</div>
+        <div class="about-tip">
+        <p>${T('只是 MAME 的 GUI 外壳：')}</p>
+        <p>${T('需要本机已有能正常运行的 MAME，不包含 MAME 与游戏 ROM。')}</p>
+        <p>${T('请先把 MAME 本身跑顺，再接入本界面；游戏 ROM 请自行准备。')}</p>
+      </div>
       </div>`;
       const ub = body.querySelector('#about-upd');
       if (ub) {
@@ -133,7 +204,8 @@ export async function openSettings(tab = 'general') {
       if (r.ok) {
         // a language change reloads the page so every label is rebuilt in the new language
         if ((next.lang === 'en' ? 'en' : 'zh') !== (LANG_CODE === 'en' ? 'en' : 'zh')) { location.reload(); return; }
-        toast(T('设置已保存'), '', 'ok');
+        if (r.warning) toast(T('设置已保存'), r.warning, 'err');
+        else toast(T('设置已保存'), '', 'ok');
         closeModal();
         await pollState();
         applyConfigToUi(); // view / icon size / rail state take effect at once

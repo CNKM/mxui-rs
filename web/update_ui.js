@@ -76,7 +76,7 @@ function showUpdateModal(u, autostart = false) {
   const back = openModal(html, { cls: 'upd-modal', onClose: () => { if (updTimer) { clearInterval(updTimer); updTimer = null; } } });
   const q = (s) => back.querySelector(s);
   const page = q('#upd-page');
-  if (page) page.addEventListener('click', () => { api('/api/open-url?u=' + encodeURIComponent(u.url || '')).catch(() => {}); });
+  if (page) page.addEventListener('click', () => { apiPost('/api/open-url', { u: u.url || '' }).catch(() => {}); });
   q('#upd-later').addEventListener('click', () => closeModal());
   const go = q('#upd-go');
   if (go) go.addEventListener('click', () => beginUpdate(back));

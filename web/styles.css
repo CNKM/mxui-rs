@@ -811,3 +811,60 @@ body.has-ipc::after {
 .upd-badge.new:hover { filter: brightness(1.08); }
 .upd-badge.busy { color: var(--accent); border-color: rgba(34, 211, 238, .3); }
 .upd-badge.err { color: #fda4af; border-color: rgba(244, 63, 94, .3); }
+
+/* rail exclude toggle (⊘) and excluded rows */
+.rail-item .rail-ex { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; font-size: 12px; line-height: 1; color: var(--txt-3); opacity: 0; transition: opacity .12s, color .12s, background .12s; }
+.rail-item:hover .rail-ex, .rail-item .rail-ex.on, .rail-item.excluded .rail-ex { opacity: 1; }
+.rail-item .rail-ex:hover { color: #fca5a5; background: rgba(248, 113, 113, .16); }
+.rail-item .rail-ex.on { color: #fca5a5; }
+.rail-item.excluded .ri-name { text-decoration: line-through; opacity: .55; }
+.rail-item.excluded .ri-count { opacity: .5; }
+.rail-item.excluded .ri-ico { opacity: .45; }
+
+/* semantic colors for the four top-level library entries (全部游戏 / 收藏夹 / ROM 完整 / ROM 不完整) */
+.rail-item[data-folder="all"] .ri-ico { color: var(--accent); opacity: 1; }
+.rail-item[data-folder="favorite"] .ri-ico { color: var(--star); opacity: 1; }
+.rail-item[data-folder="available"] .ri-ico { color: var(--ok); opacity: 1; }
+.rail-item[data-folder="unavailable"] .ri-ico { color: var(--bad); opacity: 1; }
+.rail-item[data-folder="favorite"]:hover .ri-ico { filter: drop-shadow(0 0 6px rgba(252, 211, 77, .45)); }
+.rail-item[data-folder="available"]:hover .ri-ico { filter: drop-shadow(0 0 6px rgba(52, 211, 153, .45)); }
+.rail-item[data-folder="unavailable"]:hover .ri-ico { filter: drop-shadow(0 0 6px rgba(251, 113, 133, .45)); }
+
+/* hero stat numbers use the same semantic colors as the rail icons */
+.stat-tile.ok b { color: var(--ok); }
+.stat-tile.star b { color: var(--star); }
+
+/* detail action icon buttons: tinted to match their role (⚙ 高级启动 = indigo, ✦ IPS 补丁 = fuchsia) */
+.d-actions #d-adv.btn.ghost { color: #a5b4fc; border-color: rgba(129, 140, 248, .42); background: rgba(129, 140, 248, .12); }
+.d-actions #d-adv.btn.ghost:hover { color: #c7d2fe; border-color: rgba(129, 140, 248, .78); background: rgba(129, 140, 248, .26); }
+.d-actions #d-ips.btn.ghost { color: #f0abfc; border-color: rgba(232, 121, 249, .42); background: rgba(232, 121, 249, .12); }
+.d-actions #d-ips.btn.ghost:hover { color: #f5d0fe; border-color: rgba(232, 121, 249, .78); background: rgba(232, 121, 249, .26); }
+
+/* settings: log viewer */
+.btn.sm { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.log-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.log-meta { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--txt-3); font-size: 12.5px; }
+.log-meta b { color: var(--txt-2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.log-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.log-size { font-family: var(--mono); font-size: 12px; color: var(--txt-2); background: rgba(255, 255, 255, .055); padding: 2px 8px; border-radius: 20px; white-space: nowrap; }
+.log-view { margin: 0; height: 345px; overflow: auto; background: rgba(0, 0, 0, .32); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--txt-2); white-space: pre-wrap; word-break: break-word; }
+.log-note { margin-top: 6px; font-size: 12px; }
+.btn.danger.armed { background: rgba(251, 113, 133, .38); border-color: rgba(251, 113, 133, .8); color: #fff; }
+
+/* top bar action buttons: tinted to match their role (⟳ 重新校验 ROM = cyan, ⚙ 设置 = indigo) */
+#btn-audit.icon-btn { color: var(--accent); border-color: rgba(34, 211, 238, .38); background: rgba(34, 211, 238, .10); }
+#btn-audit.icon-btn:hover { color: #a5f3fc; border-color: rgba(34, 211, 238, .78); background: rgba(34, 211, 238, .24); }
+#btn-settings.icon-btn { color: #a5b4fc; border-color: rgba(129, 140, 248, .42); background: rgba(129, 140, 248, .12); }
+#btn-settings.icon-btn:hover { color: #c7d2fe; border-color: rgba(129, 140, 248, .78); background: rgba(129, 140, 248, .26); }
+
+/* hero 「换一个」: indigo-tinted secondary button pairing with the gradient play button */
+.hero-actions #hero-shuffle.btn.ghost { color: #a5b4fc; border-color: rgba(129, 140, 248, .46); background: rgba(129, 140, 248, .13); }
+.hero-actions #hero-shuffle.btn.ghost:hover { color: #e0e7ff; border-color: rgba(129, 140, 248, .82); background: rgba(129, 140, 248, .28); }
+
+/* multi-line helper notes in settings */
+.about-tip p { margin: 0; }
+.about-tip p + p { margin-top: 4px; }
+.path-note { display: flex; flex-direction: column; gap: 4px; line-height: 1.65; }
+
+.log-name { cursor: pointer; border-bottom: 1px dashed transparent; transition: color .15s, border-color .15s; }
+.log-name:hover, .log-name:focus-visible { color: var(--accent); border-bottom-color: rgba(34, 211, 238, .55); outline: none; }

@@ -1,7 +1,8 @@
 /* boot: start polling, restore the view, wire the window chrome */
-import { api } from './util.js';
+import { apiPost } from './util.js';
 import { applyI18n } from './i18n.js';
 import { S } from './state.js';
+import { bus } from './bus.js';
 import { applyTheme } from './ui.js';
 import { enhanceControls } from './ui_kit.js';
 import { pollState, loadFolders, syncQuickButtons, findFolder, revealActiveFolder, renderFilterChips } from './app.js';
@@ -27,11 +28,16 @@ document.addEventListener('click', (e) => {
   const a = e.target && e.target.closest ? e.target.closest('a[href^="http://"], a[href^="https://"]') : null;
   if (!a) return;
   e.preventDefault();
-  api('/api/open-url?u=' + encodeURIComponent(a.href)).catch(() => {});
+  apiPost('/api/open-url', { u: a.href }).catch(() => {});
 });
 
 /* ---------------- boot ---------------- */
 (async function boot() {
+  // the modules register their cross-module actions on `bus` when they are imported: fail loudly
+  // here if a registration was forgotten instead of hitting an undefined call later
+  const need = ['pollState', 'loadFolders', 'reloadList', 'doRenderVisible', 'updateResultInfo', 'loadHero', 'renderHeroStats', 'selectMachine', 'runMachine', 'toggleFav', 'syncSelection', 'syncFavStar'];
+  const missing = need.filter((k) => typeof bus[k] !== 'function');
+  if (missing.length) throw new Error('missing actions: ' + missing.join(', '));
   applyI18n();
   initWindowChrome();
   renderFilterChips();

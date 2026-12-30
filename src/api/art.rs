@@ -13,7 +13,7 @@ use super::{blocking, ApiError};
 use crate::art;
 use crate::AppState;
 
-pub(super) async fn api_game_art(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Json<Value> {
+pub(super) async fn api_game_art(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, ApiError> {
     let kinds: Vec<Value> = blocking(move || {
         let art = crate::lock::rd(&st.art);
         art.available(&name)
@@ -21,9 +21,8 @@ pub(super) async fn api_game_art(State(st): State<Arc<AppState>>, Path(name): Pa
             .map(|k| json!({ "kind": k, "count": art.count(k, &name) }))
             .collect()
     })
-    .await
-    .unwrap_or_default();
-    Json(json!({ "kinds": kinds }))
+    .await?;
+    Ok(Json(json!({ "kinds": kinds })))
 }
 
 pub(super) async fn api_art(State(st): State<Arc<AppState>>, Path((kind, name)): Path<(String, String)>) -> Result<Response, ApiError> {
@@ -69,7 +68,7 @@ pub fn spawn_art_warmer(st: Arc<AppState>) {
             if st.art_warm_gen.load(Ordering::SeqCst) != gen {
                 return;
             }
-            if !st.busy.load(Ordering::Relaxed) {
+            if !st.busy() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -79,7 +78,7 @@ pub fn spawn_art_warmer(st: Arc<AppState>) {
             "gameover", "select", "artpreview", "howto", "end", "boss",
         ];
         for k in ORDER {
-            if st.art_warm_gen.load(Ordering::SeqCst) != gen || st.busy.load(Ordering::Relaxed) {
+            if st.art_warm_gen.load(Ordering::SeqCst) != gen || st.busy() {
                 break;
             }
             {

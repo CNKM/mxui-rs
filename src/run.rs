@@ -37,6 +37,37 @@ pub struct RunState {
     pub last_exit: Mutex<Option<Value>>,
 }
 
+impl RunState {
+    /// Take the single run slot before the process is spawned (check and reserve under one lock):
+    /// two concurrent launch requests can never both pass the "already running" check. The pid
+    /// is filled in by `set_pid` once the process exists (0 = still starting).
+    fn reserve(&self, name: &str, args: &[String]) -> Result<(), String> {
+        let mut cur = crate::lock::lk(&self.current);
+        if let Some(r) = cur.as_ref() {
+            return Err(r.name.clone());
+        }
+        *cur = Some(Running { name: name.to_string(), pid: 0, started: now_secs(), args: args.to_vec() });
+        Ok(())
+    }
+    fn set_pid(&self, name: &str, pid: u32, started: i64) {
+        let mut cur = crate::lock::lk(&self.current);
+        if let Some(r) = cur.as_mut() {
+            if r.name == name {
+                r.pid = pid;
+                r.started = started;
+            }
+        }
+    }
+    /// Release the slot if it is still held by `name` (a failed spawn or a stale worker must not
+    /// free another launch's slot).
+    fn clear(&self, name: &str) {
+        let mut cur = crate::lock::lk(&self.current);
+        if cur.as_ref().map_or(false, |r| r.name == name) {
+            *cur = None;
+        }
+    }
+}
+
 pub fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -147,11 +178,8 @@ pub async fn spawn_mame(
     name: String,
     args: Vec<String>,
 ) -> AppResult<Value> {
-    {
-        let cur = crate::lock::lk(&run_state.current);
-        if let Some(r) = cur.as_ref() {
-            return Err((format!("already running: {}", r.name)).into());
-        }
+    if let Err(holder) = run_state.reserve(&name, &args) {
+        return Err((format!("already running: {}", holder)).into());
     }
     let mut cmd = Command::new(&exe);
     cmd.args(&args);
@@ -166,7 +194,13 @@ pub async fn spawn_mame(
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
     }
-    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {}", e))?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            run_state.clear(&name);
+            return Err((format!("spawn failed: {}", e)).into());
+        }
+    };
     let pid = child.id().unwrap_or(0);
     #[cfg(windows)]
     {
@@ -175,10 +209,7 @@ pub async fn spawn_mame(
         tokio::task::spawn_blocking(move || crate::shell::focus_process_window(fpid));
     }
     let started = now_secs();
-    {
-        let mut cur = crate::lock::lk(&run_state.current);
-        *cur = Some(Running { name: name.clone(), pid, started, args: args.clone() });
-    }
+    run_state.set_pid(&name, pid, started);
     let rs = run_state.clone();
     tokio::spawn(async move {
         // drain stdout and stderr at the same time: reading one to EOF first would let the other
@@ -193,14 +224,7 @@ pub async fn spawn_mame(
             Ok(st) => st.code().unwrap_or(-1),
             Err(_) => -1,
         };
-        {
-            let mut cur = crate::lock::lk(&rs.current);
-            if let Some(r) = cur.as_ref() {
-                if r.name == name {
-                    *cur = None;
-                }
-            }
-        }
+        rs.clear(&name);
         *crate::lock::lk(&rs.last_exit) = Some(json!({
             "name": name,
             "code": code,
@@ -238,6 +262,10 @@ pub fn kill_running(run_state: &RunState) -> AppResult<Value> {
     let pid = r.pid;
     let name = r.name.clone();
     drop(cur);
+    if pid == 0 {
+        // the launch request reserved the slot but the process has not been spawned yet
+        return Ok(json!({ "ok": false, "msg": "starting" }));
+    }
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("taskkill")
@@ -275,5 +303,18 @@ mod tests {
         let opts = RunOpts::default();
         let a = build_args("pacman", &opts, "", "", None, None);
         assert!(!a.contains(&"-autosave".to_string()));
+    }
+
+    #[test]
+    fn run_slot_is_reserved_atomically() {
+        let rs = RunState::default();
+        assert!(rs.reserve("a", &[]).is_ok());
+        assert_eq!(rs.reserve("b", &[]), Err("a".to_string()));
+        rs.clear("b"); // not the owner: the slot stays taken
+        assert!(rs.reserve("b", &[]).is_err());
+        rs.set_pid("a", 123, 5);
+        assert_eq!(crate::lock::lk(&rs.current).as_ref().unwrap().pid, 123);
+        rs.clear("a");
+        assert!(rs.reserve("b", &[]).is_ok());
     }
 }

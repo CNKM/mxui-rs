@@ -4,19 +4,19 @@ use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use super::blocking;
+use super::{blocking, ApiError};
 use crate::config;
 use crate::AppState;
 
-pub(super) async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
+pub(super) async fn api_state(State(st): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     // The UI polls this every few seconds: collect every DB counter in one blocking call (one
     // connection) instead of ~15 connection opens, and keep the SQLite work off the async worker.
+    // A DB failure is a 500 (the UI shows 无法连接后端) instead of a fake "empty library" state.
     let snap = {
         let st_db = st.clone();
-        blocking(move || st_db.db.state_snapshot()).await.unwrap_or_default()
+        blocking(move || st_db.db.state_snapshot()).await?.map_err(ApiError::internal)?
     };
     let cfg = crate::lock::rd(&st.cfg).clone();
     let prog = crate::lock::lk(&st.progress).clone();
@@ -25,7 +25,7 @@ pub(super) async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
     });
     let last_exit = crate::lock::lk(&st.run.last_exit).clone();
     let dat = |k: &str| snap.dat_counts.get(k).copied().unwrap_or(0);
-    Json(json!({
+    Ok(Json(json!({
         "version": config::VERSION,
         "config_dir": config::config_dir().to_string_lossy(),
         "config": cfg,
@@ -49,7 +49,8 @@ pub(super) async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
         },
         "progress": prog,
         "names_count": snap.names_count,
-        "busy": st.busy.load(Ordering::Relaxed),
+        "busy": st.busy(),
+        "config_warning": st.config_warning,
         "running": running,
         "last_exit": last_exit,
         "favorites": snap.favorites,
@@ -59,5 +60,5 @@ pub(super) async fn api_state(State(st): State<Arc<AppState>>) -> Json<Value> {
             "rated": snap.rated,
             "avg": if snap.rated > 0 { (snap.rating_sum as f64 / snap.rated as f64 * 10.0).round() / 10.0 } else { 0.0 },
         },
-    }))
+    })))
 }

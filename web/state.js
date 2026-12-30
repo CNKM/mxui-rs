@@ -14,6 +14,7 @@ export const S = {
   folder: 'all',
   q: '',
   filters: { mt: 15, rt: 3, ds: 7, ct: 3, me: 3, st: 3, chd: 3 },
+  excluded: [],        // globally excluded rail node ids (config.json `excluded`)
   sort: 'desc',
   asc: true,
   view: 'list',        // 'list' | 'grid'

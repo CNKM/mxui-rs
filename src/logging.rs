@@ -53,6 +53,55 @@ pub fn log(msg: impl AsRef<str>) {
     }
 }
 
+/// Largest tail returned to the settings page (the file itself rolls over at 2 MiB).
+pub const TAIL_MAX: u64 = 512 * 1024;
+
+/// Read the log for the settings page: returns (content, total size in bytes, truncated).
+/// When the file is larger than `max_bytes` only its tail is returned.
+pub fn read_tail(max_bytes: u64) -> Result<(String, u64, bool), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let _g = crate::lock::lk(&WRITE_LOCK);
+    let p = log_path();
+    let meta = match std::fs::metadata(&p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((String::new(), 0, false)),
+        Err(e) => return Err(crate::tr!("读取日志信息失败：{}", e)),
+    };
+    let size = meta.len();
+    let truncated = size > max_bytes;
+    let start = if truncated { size - max_bytes } else { 0 };
+    let mut f = std::fs::File::open(&p).map_err(|e| crate::tr!("打开日志失败：{}", e))?;
+    if start > 0 {
+        f.seek(SeekFrom::Start(start)).map_err(|e| crate::tr!("读取日志失败：{}", e))?;
+    }
+    let mut buf = Vec::new();
+    f.take(max_bytes).read_to_end(&mut buf).map_err(|e| crate::tr!("读取日志失败：{}", e))?;
+    let mut content = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        // the tail may start in the middle of a line (or a UTF-8 sequence): drop up to the first newline
+        if let Some(i) = content.find('\n') {
+            if i < 4096 {
+                content.drain(..=i);
+            }
+        }
+    }
+    Ok((content, size, truncated))
+}
+
+/// Delete the log (and the rolled-over `mxui.log.1`). Returns the freed byte count.
+pub fn clear() -> Result<u64, String> {
+    let _g = crate::lock::lk(&WRITE_LOCK);
+    let p = log_path();
+    let mut freed = 0;
+    for path in [p.clone(), p.with_extension("log.1")] {
+        if let Ok(m) = std::fs::metadata(&path) {
+            std::fs::remove_file(&path).map_err(|e| crate::tr!("清理日志失败：{}", e))?;
+            freed += m.len();
+        }
+    }
+    Ok(freed)
+}
+
 /// Record panics in the log (the GUI build has no console to print them to).
 pub fn install_panic_hook() {
     let prev = std::panic::take_hook();

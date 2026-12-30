@@ -32,6 +32,8 @@ pub(super) struct SettingsPatch {
     rail_collapsed: Option<bool>,
     run_defaults: Option<config::RunDefaults>,
     art_dirs: Option<HashMap<String, String>>,
+    /// 全局排除的筛选分类 id（左侧栏 ⊘），列表与随机都不再出现这些分类
+    excluded: Option<Vec<String>>,
 }
 
 impl SettingsPatch {
@@ -75,6 +77,9 @@ impl SettingsPatch {
         if let Some(v) = self.art_dirs {
             c.art_dirs = v;
         }
+        if let Some(v) = self.excluded {
+            c.excluded = v;
+        }
     }
 }
 
@@ -89,7 +94,7 @@ pub(super) async fn api_settings_set(
 ) -> Result<Json<Value>, ApiError> {
     let st2 = st.clone();
     // validation, file copies and the config write are blocking IO: keep them off the async worker
-    let (path_changed, cn_changed) = blocking(move || apply_settings(&st2, patch)).await??;
+    let (path_changed, cn_changed, warning) = blocking(move || apply_settings(&st2, patch)).await??;
     if path_changed {
         st.reset_mame_context();
         crate::ensure_data(st.clone(), false);
@@ -97,10 +102,10 @@ pub(super) async fn api_settings_set(
     } else if cn_changed {
         crate::ensure_data(st.clone(), false);
     }
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "warning": warning })))
 }
 
-fn apply_settings(st: &Arc<AppState>, patch: SettingsPatch) -> Result<(bool, bool), ApiError> {
+fn apply_settings(st: &Arc<AppState>, patch: SettingsPatch) -> Result<(bool, bool, Option<String>), ApiError> {
     // serialize config writes: a last-folder / last-machine save must not be overwritten by the
     // snapshot this request carries (and vice versa)
     let _save = crate::lock::lk(&st.save_lock);
@@ -175,11 +180,16 @@ fn apply_settings(st: &Arc<AppState>, patch: SettingsPatch) -> Result<(bool, boo
         *c = newcfg.clone();
     }
     crate::i18n::set_lang(&newcfg.lang);
+    let mut warning = None;
     if cn_changed {
-        // 同步到 MAME 自己的 ui.ini（system_names）；清除时写回默认（空）
-        crate::library::write_system_names(&newcfg.dir(), &newcfg.names_list);
+        // 同步到 MAME 自己的 ui.ini（system_names）；清除时写回默认（空）。写失败时配置仍然
+        // 保存成功，但把原因带回去让界面提示用户（而不是静默失败）
+        if let Err(e) = crate::library::write_system_names(&newcfg.dir(), &newcfg.names_list) {
+            crate::logging::log(format!("ui.ini system_names write failed: {}", e));
+            warning = Some(crate::tr!("配置已保存，但写入 MAME ui.ini 失败：{}", e));
+        }
     }
-    Ok((path_changed, cn_changed))
+    Ok((path_changed, cn_changed, warning))
 }
 
 #[derive(Deserialize)]
@@ -228,14 +238,19 @@ pub(super) async fn api_last_folder(State(st): State<Arc<AppState>>, Json(b): Js
     Ok(Json(json!({ "ok": true })))
 }
 
-pub(super) async fn api_ini_get(State(st): State<Arc<AppState>>) -> Json<Value> {
-    blocking(move || {
+pub(super) async fn api_ini_get(State(st): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let v = blocking(move || -> Result<Value, ApiError> {
         let mame_dir = crate::lock::rd(&st.cfg).dir();
-        MameIni::load(&mame_dir.join("mame.ini")).to_json()
+        let path = mame_dir.join("mame.ini");
+        // a file that exists but cannot be read is an error, not an empty option list: report
+        // it so the UI does not show "no options" for a permission / lock problem
+        if path.is_file() {
+            std::fs::read_to_string(&path).map_err(|e| ApiError::internal(crate::tr!("读取 mame.ini 失败：{}", e)))?;
+        }
+        Ok(MameIni::load(&path).to_json())
     })
-    .await
-    .unwrap_or_else(|_| json!({}))
-    .into()
+    .await??;
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -270,4 +285,26 @@ pub(super) async fn api_ini_set(State(st): State<Arc<AppState>>, Json(body): Jso
         Ok(Json(json!({ "ok": true, "changed": changed })))
     })
     .await?
+}
+
+/* ---------------- log viewer ---------------- */
+
+/// GET /api/log — current `mxui.log` (tail only when large) + its total size.
+pub(super) async fn api_log_get() -> Result<Json<Value>, ApiError> {
+    let (content, size, truncated) = blocking(|| crate::logging::read_tail(crate::logging::TAIL_MAX)).await??;
+    Ok(Json(json!({
+        "ok": true,
+        "path": crate::logging::log_path().display().to_string(),
+        "size": size,
+        "content": content,
+        "truncated": truncated,
+        "limit": crate::logging::TAIL_MAX,
+    })))
+}
+
+/// POST /api/log/clear — delete mxui.log (and mxui.log.1); returns the freed byte count.
+pub(super) async fn api_log_clear() -> Result<Json<Value>, ApiError> {
+    let freed = blocking(crate::logging::clear).await??;
+    crate::logging::log(format!("日志已清空（释放 {} 字节）", freed));
+    Ok(Json(json!({ "ok": true, "freed": freed })))
 }

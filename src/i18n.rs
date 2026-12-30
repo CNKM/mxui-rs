@@ -77,7 +77,7 @@ pub fn set_lang(cfg_code: &str) {
 fn ensure() {
     let loaded = CUR.read().map(|g| g.is_some()).unwrap_or(false);
     if !loaded {
-        let cfg = crate::config::load();
+        let cfg = crate::config::load().0;
         set_lang(&cfg.lang);
     }
 }

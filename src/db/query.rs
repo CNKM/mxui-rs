@@ -9,20 +9,18 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl Db {
-    pub fn machine_info(&self, name: &str) -> Value {
+    pub fn machine_info(&self, name: &str) -> AppResult<Value> {
         let mut out = serde_json::Map::new();
-        if let Ok(c) = self.conn() {
-            if let Ok(mut st) = c.prepare("SELECT kind, body FROM dats WHERE romset=?1") {
-                if let Ok(rows) = st.query_map(params![name], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                }) {
-                    for r in rows.flatten() {
-                        out.insert(r.0, Value::String(r.1));
-                    }
-                }
-            }
+        let c = self.conn().map_err(|e| e.to_string())?;
+        let mut st = c.prepare("SELECT kind, body FROM dats WHERE romset=?1").map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map(params![name], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            let (k, v) = r.map_err(|e| e.to_string())?;
+            out.insert(k, Value::String(v));
         }
-        Value::Object(out)
+        Ok(Value::Object(out))
     }
 
     pub fn favorites(&self) -> Vec<String> {
@@ -232,8 +230,18 @@ impl Db {
         Ok(row)
     }
 
-    pub fn random_machine(&self, folder: &str) -> Option<String> {
-        let c = self.conn().ok()?;
+    /// Weighted random pick for the plain hero mode (no search / filters). `excluded` holds the
+    /// globally excluded rail-node ids (config.json `excluded`): their predicates are negated and
+    /// ANDed into both the primary and the fallback query, so an excluded category is never picked.
+    pub fn random_machine(&self, folder: &str, excluded: &[String]) -> AppResult<Option<String>> {
+        let c = self.conn().map_err(|e| e.to_string())?;
+        let mut ex_sql = String::new();
+        let mut ex_args: Vec<String> = Vec::new();
+        for id in excluded {
+            if let Some(pred) = folder_pred(id.as_str(), &mut ex_args) {
+                ex_sql.push_str(&format!(" AND COALESCE(({}), 0) = 0", pred));
+            }
+        }
         let primary = match folder {
             "favorite" => "FROM machines WHERE name IN (SELECT name FROM favorites)",
             "available" => "FROM machines WHERE available=1 AND runnable=1 AND has_sw=0 AND mtype=0",
@@ -244,32 +252,41 @@ impl Db {
             "available" => Some("FROM machines WHERE available=1 AND runnable=1 AND has_sw=0"),
             _ => Some("FROM machines WHERE runnable=1 AND isdevice=0 AND mtype<>3 AND mtype<>2"),
         };
+        let params_ref: Vec<&dyn rusqlite::ToSql> = ex_args.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let count = |base: &str| -> Result<i64, String> {
+            c.query_row(&format!("SELECT COUNT(*) {} {}", base, ex_sql), params_ref.as_slice(), |r| r.get(0))
+                .map_err(|e| e.to_string())
+        };
         let mut base = primary;
-        let mut n: i64 = c.query_row(&format!("SELECT COUNT(*) {}", base), [], |r| r.get(0)).unwrap_or(0);
+        let mut n = count(base)?;
         if n <= 0 {
             match fallback {
                 Some(fb) => {
                     base = fb;
-                    n = c.query_row(&format!("SELECT COUNT(*) {}", base), [], |r| r.get(0)).unwrap_or(0);
+                    n = count(base)?;
                 }
-                None => return None,
+                None => return Ok(None),
             }
         }
         if n <= 0 {
-            return None;
+            return Ok(None);
         }
         // Weighted random pick by 好玩度 (-10..10, default 0, may be negative): weight = 2^(score/2),
         // so 0 has weight 1, every +2 points doubles the chance and every -2 halves it.
         let ratings = load_ratings(&c);
-        let mut st = c.prepare(&format!("SELECT name {}", base)).ok()?;
-        let it = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
-        weighted_pick_stream(it.flatten(), &ratings)
+        let mut st = c.prepare(&format!("SELECT name {} {}", base, ex_sql)).map_err(|e| e.to_string())?;
+        let it = st.query_map(params_ref.as_slice(), |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        let mut names = Vec::new();
+        for row in it {
+            names.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(weighted_pick_stream(names.into_iter(), &ratings))
     }
 
     /// Weighted random pick among the machines matching the list query (folder + search text +
-    /// filters) — the hero card and the toolbar 随机 button follow what's on screen.
-    pub fn random_machine_in(&self, q: &GamesQuery) -> Option<String> {
-        let c = self.conn().ok()?;
+    /// filters + exclusions) — the hero card and the toolbar 随机 button follow what's on screen.
+    pub fn random_machine_in(&self, q: &GamesQuery) -> AppResult<Option<String>> {
+        let c = self.conn().map_err(|e| e.to_string())?;
         let (where_sql, args) = build_where(q);
         let where_clause = if where_sql.is_empty() {
             String::new()
@@ -277,10 +294,14 @@ impl Db {
             format!(" WHERE {}", where_sql.join(" AND "))
         };
         let ratings = load_ratings(&c);
-        let mut st = c.prepare(&format!("SELECT name FROM machines{}", where_clause)).ok()?;
+        let mut st = c.prepare(&format!("SELECT name FROM machines{}", where_clause)).map_err(|e| e.to_string())?;
         let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        let it = st.query_map(params_ref.as_slice(), |r| r.get::<_, String>(0)).ok()?;
-        weighted_pick_stream(it.flatten(), &ratings)
+        let it = st.query_map(params_ref.as_slice(), |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        let mut names = Vec::new();
+        for row in it {
+            names.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(weighted_pick_stream(names.into_iter(), &ratings))
     }
 
     pub fn rating(&self, name: &str) -> i64 {
@@ -303,7 +324,7 @@ impl Db {
             .optional()
             .map_err(|e| e.to_string())?
             .unwrap_or(0);
-        let ns = (cur + delta).clamp(-10, 10);
+        let ns = cur.saturating_add(delta).clamp(-10, 10);
         c.execute(
             "INSERT INTO rating(name, score) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET score=?2",
             params![name, ns],
@@ -356,13 +377,11 @@ impl Db {
 
     /// Everything `/api/state` reports, from a single connection: the UI polls it every few
     /// seconds and opening ~15 connections (each with its own PRAGMAs) per poll was wasteful.
-    pub fn state_snapshot(&self) -> StateSnapshot {
+    pub fn state_snapshot(&self) -> AppResult<StateSnapshot> {
         let mut s = StateSnapshot::default();
-        let c = match self.conn() {
-            Ok(c) => c,
-            Err(_) => return s,
-        };
-        if let Ok(mut st) = c.prepare("SELECT v FROM meta WHERE k=?1") {
+        let c = self.conn().map_err(|e| e.to_string())?;
+        {
+            let mut st = c.prepare("SELECT v FROM meta WHERE k=?1").map_err(|e| e.to_string())?;
             let mut get = |k: &str| -> String {
                 st.query_row(params![k], |r| r.get::<_, String>(0)).optional().ok().flatten().unwrap_or_default()
             };
@@ -372,27 +391,31 @@ impl Db {
             let summary = get("audit_summary");
             s.audit_summary = serde_json::from_str::<Value>(&summary).ok();
         }
-        s.machine_count = c.query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0)).unwrap_or(0);
-        if let Ok(mut st) = c.prepare("SELECT kind, COUNT(*) FROM dats GROUP BY kind") {
-            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
-                for (kind, n) in rows.flatten() {
-                    s.dat_counts.insert(kind, n);
-                }
+        s.machine_count = c.query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        {
+            let mut st = c.prepare("SELECT kind, COUNT(*) FROM dats GROUP BY kind").map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (kind, n) = row.map_err(|e| e.to_string())?;
+                s.dat_counts.insert(kind, n);
             }
         }
-        s.names_count = c.query_row("SELECT COUNT(*) FROM cn", [], |r| r.get(0)).unwrap_or(0);
-        s.favorites = c.query_row("SELECT COUNT(*) FROM favorites", [], |r| r.get(0)).unwrap_or(0);
-        s.plays = c.query_row("SELECT COALESCE(SUM(count),0) FROM plays", [], |r| r.get(0)).unwrap_or(0);
-        s.played = c.query_row("SELECT COUNT(*) FROM plays", [], |r| r.get(0)).unwrap_or(0);
-        if let Ok((rated, sum)) = c.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(score),0) FROM rating WHERE score <> 0",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        ) {
-            s.rated = rated;
-            s.rating_sum = sum;
-        }
-        s
+        s.names_count = c.query_row("SELECT COUNT(*) FROM cn", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        s.favorites = c.query_row("SELECT COUNT(*) FROM favorites", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        s.plays = c.query_row("SELECT COALESCE(SUM(count),0) FROM plays", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        s.played = c.query_row("SELECT COUNT(*) FROM plays", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        let (rated, sum) = c
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(score),0) FROM rating WHERE score <> 0",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        s.rated = rated;
+        s.rating_sum = sum;
+        Ok(s)
     }
 }
 
@@ -432,6 +455,8 @@ pub struct GamesQuery {
     /// Known total from an earlier request: skip the (full-scan) COUNT(*) on follow-up pages.
     pub total: Option<i64>,
     pub names: Option<Vec<String>>,
+    /// 全局排除的筛选分类 id（config.json `excluded`）：这些分类永远不出现在列表 / 随机里
+    pub excluded: Vec<String>,
 }
 
 /// Parse a MAME folder file ([ROOT_FOLDER] section).
@@ -447,6 +472,10 @@ pub fn read_folder_file(path: &Path) -> Vec<String> {
             }
             if in_root && !t.is_empty() && !t.starts_with(';') {
                 out.push(t.to_string());
+                // a folder file is a hand-written name list: cap runaway / generated files
+                if out.len() >= 50_000 {
+                    break;
+                }
             }
         }
     }
@@ -469,95 +498,117 @@ pub fn list_custom_folders(mame_dir: &Path) -> Vec<(String, Vec<String>)> {
 }
 
 
+/// SQL predicate for one folder / rail-node id (`?` args pushed to `args` in order).
+/// Shared by the selected folder and by the global exclusions, so a node can never be listed
+/// with one meaning and excluded with another. `None` = selects everything / unknown id.
+fn folder_pred(folder: &str, args: &mut Vec<String>) -> Option<String> {
+    if let Some(rest) = folder.strip_prefix("manufacturer:") {
+        args.push(rest.to_string());
+        return Some("manufacturer = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("source:") {
+        args.push(format!("{}/%", rest.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        return Some("sourcefile LIKE ? ESCAPE '\\'".into());
+    }
+    if let Some(rest) = folder.strip_prefix("year:") {
+        args.push(rest.to_string());
+        return Some("year = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("player:") {
+        args.push(rest.to_string());
+        return Some("players = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("display:") {
+        args.push(rest.to_string());
+        return Some("disp_type = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("rotate:") {
+        args.push(rest.to_string());
+        return Some("disp_rotate = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("res:") {
+        let (w, h) = rest.split_once('x')?;
+        args.push(w.to_string());
+        args.push(h.to_string());
+        return Some("(disp_w = ? AND disp_h = ?)".into());
+    }
+    if let Some(rest) = folder.strip_prefix("refresh:") {
+        args.push(rest.to_string());
+        return Some("CAST(refresh + 0.5 AS INTEGER) = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("channel:") {
+        args.push(rest.to_string());
+        return Some("channels = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("ctrl:") {
+        args.push(format!("%,{},%", rest));
+        return Some("ctrl LIKE ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("cpu:") {
+        args.push(format!("%;{};%", rest));
+        return Some("cpus LIKE ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("type:") {
+        args.push(rest.to_string());
+        return Some("mtype = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("dump:") {
+        args.push(rest.to_string());
+        return Some("drv_status = ?".into());
+    }
+    if let Some(rest) = folder.strip_prefix("clone:") {
+        return Some(if rest == "original" { "cloneof = ''".into() } else { "cloneof <> ''".into() });
+    }
+    if let Some(g) = crate::folders::group_def(folder) {
+        // a group row picked on the rail: the predicate defined next to the group itself
+        return g.pred.map(|p| p.to_string());
+    }
+    Some(match folder {
+        "all" | "" => return None,
+        "favorite" => "name IN (SELECT name FROM favorites)".into(),
+        "available" => "available = 1".into(),
+        "unavailable" => "available = 0".into(),
+        "bios" => "isbios = 1".into(),
+        "chd" => "has_chd = 1".into(),
+        "software" => "has_sw = 1".into(),
+        "savestate" => "savestate >= 1".into(),
+        "mechanical" => "ismechanical = 1".into(),
+        "sample" => "has_sample = 1".into(),
+        "device" => "isdevice = 1".into(),
+        "original" => "cloneof = ''".into(),
+        "clone" => "cloneof <> ''".into(),
+        _ => return None,
+    })
+}
+
 /// WHERE clauses + bound string args for a list query (shared by the game list and 随机).
 fn build_where(q: &GamesQuery) -> (Vec<String>, Vec<String>) {
     let mut where_sql: Vec<String> = Vec::new();
     let mut args: Vec<String> = Vec::new();
 
-        // folder
-        let folder = q.folder.as_str();
-        if let Some(rest) = folder.strip_prefix("manufacturer:") {
-            where_sql.push("manufacturer = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("source:") {
-            where_sql.push("sourcefile LIKE ? ESCAPE '\\'".into());
-            args.push(format!("{}/%", rest.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
-        } else if let Some(rest) = folder.strip_prefix("year:") {
-            where_sql.push("year = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("player:") {
-            where_sql.push("players = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("display:") {
-            where_sql.push("disp_type = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("rotate:") {
-            where_sql.push("disp_rotate = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("res:") {
-            if let Some((w, h)) = rest.split_once('x') {
-                where_sql.push("disp_w = ? AND disp_h = ?".into());
-                args.push(w.to_string());
-                args.push(h.to_string());
-            }
-        } else if let Some(rest) = folder.strip_prefix("refresh:") {
-            where_sql.push("CAST(refresh + 0.5 AS INTEGER) = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("channel:") {
-            where_sql.push("channels = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("ctrl:") {
-            where_sql.push("ctrl LIKE ?".into());
-            args.push(format!("%,{},%", rest));
-        } else if let Some(rest) = folder.strip_prefix("cpu:") {
-            where_sql.push("cpus LIKE ?".into());
-            args.push(format!("%;{};%", rest));
-        } else if let Some(rest) = folder.strip_prefix("type:") {
-            where_sql.push("mtype = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("dump:") {
-            where_sql.push("drv_status = ?".into());
-            args.push(rest.to_string());
-        } else if let Some(rest) = folder.strip_prefix("clone:") {
-            if rest == "original" {
-                where_sql.push("cloneof = ''".into());
-            } else {
-                where_sql.push("cloneof <> ''".into());
-            }
-        } else if let Some(g) = crate::folders::group_def(folder) {
-            // a group row picked on the rail: the predicate defined next to the group itself
-            if let Some(pred) = g.pred {
-                where_sql.push(pred.to_string());
-            }
+    // folder
+    if let Some(pred) = folder_pred(q.folder.as_str(), &mut args) {
+        where_sql.push(pred);
+    }
+    // global exclusions (saved in config.json): every excluded node's predicate is negated and
+    // ANDed in, so excluded categories never appear in the list, the random pick or the hero —
+    // whichever folder is selected. COALESCE keeps rows whose predicate is NULL (not matched).
+    for id in &q.excluded {
+        let before = args.len();
+        match folder_pred(id.as_str(), &mut args) {
+            Some(pred) => where_sql.push(format!("COALESCE(({}), 0) = 0", pred)),
+            None => args.truncate(before),
+        }
+    }
+    if let Some(names) = &q.names {
+        if names.is_empty() {
+            where_sql.push("0".into());
         } else {
-            match folder {
-                "all" | "" => {}
-                "favorite" => where_sql.push("name IN (SELECT name FROM favorites)".into()),
-                "available" => where_sql.push("available = 1".into()),
-                "unavailable" => where_sql.push("available = 0".into()),
-                "bios" => where_sql.push("isbios = 1".into()),
-                "chd" => where_sql.push("has_chd = 1".into()),
-                "software" => where_sql.push("has_sw = 1".into()),
-                "savestate" => where_sql.push("savestate >= 1".into()),
-                "mechanical" => where_sql.push("ismechanical = 1".into()),
-                "sample" => where_sql.push("has_sample = 1".into()),
-                "device" => where_sql.push("isdevice = 1".into()),
-                "original" => where_sql.push("cloneof = ''".into()),
-                "clone" => where_sql.push("cloneof <> ''".into()),
-                _ => {}
-            }
+            // one JSON parameter instead of one placeholder per name: no SQLite variable limit
+            where_sql.push("name IN (SELECT value FROM json_each(?))".into());
+            args.push(serde_json::to_string(names).unwrap_or_else(|_| "[]".into()));
         }
-        if let Some(names) = &q.names {
-            if names.is_empty() {
-                where_sql.push("0".into());
-            } else {
-                let ph: Vec<&str> = names.iter().map(|_| "?").collect();
-                where_sql.push(format!("name IN ({})", ph.join(",")));
-                for n in names {
-                    args.push(n.clone());
-                }
-            }
-        }
+    }
 
         // filters
         let mt = q.mt.unwrap_or(15);
@@ -774,6 +825,42 @@ mod tests {
             weighted_pick_stream_with(vec!["x".to_string()].into_iter(), &r, &mut rng).as_deref(),
             Some("x")
         );
+    }
+
+    #[test]
+    fn names_use_one_json_parameter_instead_of_one_per_name() {
+        let names: Vec<String> = (0..40_000).map(|i| format!("m{}", i)).collect();
+        let q = GamesQuery { names: Some(names), ..Default::default() };
+        let (sql, args) = build_where(&q);
+        assert!(sql.iter().any(|s| s.contains("json_each(?)")));
+        assert_eq!(args.len(), 1, "a single JSON parameter for the whole name list");
+        assert!(args[0].starts_with('['));
+    }
+
+    #[test]
+    fn exclusions_negate_the_node_predicate_and_skip_unknown_ids() {
+        let q = GamesQuery {
+            excluded: vec!["type:1".into(), "manufacturer:Sega".into(), "nope".into(), "group:type".into()],
+            ..Default::default()
+        };
+        let (sql, args) = build_where(&q);
+        let joined = sql.join(" AND ");
+        assert!(joined.contains("COALESCE((mtype = ?), 0) = 0"), "{}", joined);
+        assert!(joined.contains("COALESCE((manufacturer = ?), 0) = 0"), "{}", joined);
+        assert!(!joined.contains("nope"));
+        assert_eq!(args, vec!["1".to_string(), "Sega".to_string()]);
+    }
+
+    #[test]
+    fn adjust_rating_saturates_and_clamps_instead_of_overflowing() {
+        let p = std::env::temp_dir().join(format!("mxui-rs-rate-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::new(p.clone());
+        db.init().unwrap();
+        assert_eq!(db.adjust_rating("a", i64::MAX).unwrap(), 10);
+        assert_eq!(db.adjust_rating("a", i64::MIN).unwrap(), -10);
+        assert_eq!(db.adjust_rating("a", 1).unwrap(), -9);
+        let _ = std::fs::remove_file(&p);
     }
 }
 

@@ -1,11 +1,18 @@
 //! Shared application state and progress reporting (used by the server, the importer and the shell).
 
 use crate::art;
-use crate::config::Config;
+use crate::config::{Config, ConfigWarning};
 use crate::db::Db;
 use crate::run;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+
+/// The single background-work slot (`AppState::work`): a library rebuild and a manual ROM
+/// audit are mutually exclusive, and taking the slot is one atomic compare-and-swap so two
+/// concurrent requests can never both start.
+pub const WORK_IDLE: u8 = 0;
+pub const WORK_BUILDING: u8 = 1;
+pub const WORK_AUDITING: u8 = 2;
 
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Progress {
@@ -21,10 +28,9 @@ pub struct AppState {
     pub art: RwLock<art::ArtStore>,
     pub run: Arc<run::RunState>,
     pub progress: Mutex<Progress>,
-    pub busy: AtomicBool,
+    /// current holder of the background-work slot: WORK_IDLE / WORK_BUILDING / WORK_AUDITING
+    pub work: AtomicU8,
     pub pending_rebuild: AtomicBool,
-    /// true while a manual ROM audit (spawn_audit) is running
-    pub auditing: AtomicBool,
     pub started: i64,
     pub folders_cache: Mutex<Option<(String, serde_json::Value)>>,
     pub update: Mutex<crate::update::UpdateState>,
@@ -32,12 +38,33 @@ pub struct AppState {
     pub art_warm_gen: std::sync::atomic::AtomicU64,
     /// serializes config-file writes (settings save, last-folder, last-machine, window geometry)
     pub save_lock: Mutex<()>,
+    /// set when config.json existed but could not be read/parsed at startup (the broken file was
+    /// kept as a backup and defaults are in use); reported through /api/state
+    pub config_warning: Option<ConfigWarning>,
 }
 
 impl AppState {
     pub fn reset_mame_context(&self) {
         let cfg = crate::lock::rd(&self.cfg).clone();
         *crate::lock::wr(&self.art) = art::ArtStore::new(cfg.dir(), cfg.art_dirs.clone());
+    }
+    /// A library (re)build is running.
+    pub fn busy(&self) -> bool {
+        self.work.load(Ordering::SeqCst) == WORK_BUILDING
+    }
+    /// A manual ROM audit is running.
+    pub fn auditing(&self) -> bool {
+        self.work.load(Ordering::SeqCst) == WORK_AUDITING
+    }
+    /// Atomically take the background-work slot for `kind`; false when another job holds it.
+    pub fn try_begin_work(&self, kind: u8) -> bool {
+        self.work
+            .compare_exchange(WORK_IDLE, kind, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+    /// Release the background-work slot.
+    pub fn end_work(&self) {
+        self.work.store(WORK_IDLE, Ordering::SeqCst);
     }
 }
 

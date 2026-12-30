@@ -3,9 +3,9 @@ import { $, $$, esc, fmtSize, api, apiPost, copyText } from './util.js';
 import { T } from './i18n.js';
 import { S } from './state.js';
 import { toast, openModal, closeModal } from './ui.js';
-import { loadFolders, updateStatusInfo, pollState } from './app.js';
-import { reloadList, syncSelection, syncFavStar } from './list.js';
-import { showDetailRating, rateDetail } from './hero.js';
+import { updateStatusInfo } from './status.js';
+import { showDetailRating, rateDetail } from './rating.js';
+import { bus } from './bus.js';
 
 // detail-owned state (was part of the shared S / UI objects)
 const detailUi = { seq: 0, tab: 'art', infoTexts: null, artKinds: null, artGroup: 'all' };
@@ -21,7 +21,7 @@ export async function selectMachine(name, pre) {
   detailUi.artGroup = 'all';
   detailUi.tab = 'art';
   const seq = ++detailUi.seq;
-  syncSelection();
+  bus.syncSelection();
   $('#detail-empty').classList.add('hidden');
   $('#detail-inner').classList.remove('hidden');
   $('#detail-inner').innerHTML = `<div style="padding:30px;display:flex;flex-direction:column;gap:12px"><div class="skeleton" style="height:150px"></div><div class="skeleton" style="height:24px;width:70%"></div><div class="skeleton" style="height:16px;width:45%"></div><div class="skeleton" style="height:90px"></div></div>`;
@@ -76,7 +76,7 @@ function renderDetail() {
       <span class="meta-chip"><b>${esc(d.year || '----')}</b></span>
       <span class="meta-chip">${esc(d.manufacturer || T('未知厂商'))}</span>
       <span class="meta-chip accent">${MTYPE_NAMES[d.mtype] ?? '—'}</span>
-      ${d.runnable === false ? `<span class="meta-chip bad">${T('不可运行')}</span>` : (a.available ? `<span class="meta-chip ok">${T('✓ 可运行')}</span>` : `<span class="meta-chip bad">${T('✕ ROM 不完整')}</span>`)}
+      ${d.runnable === false ? `<span class="meta-chip bad">${T('不可运行')}</span>` : (a.available ? `<span class="meta-chip ok">${T('✓ ROM 完整')}</span>` : `<span class="meta-chip bad">${T('✕ ROM 不完整')}</span>`)}
       ${d.savestate >= 1 ? `<span class="meta-chip">${T('存档 ✓')}</span>` : ''}
     </div>
   </div>
@@ -97,7 +97,7 @@ function renderDetail() {
   <div class="d-body" id="d-body"></div>`;
 
   $('#detail-inner').innerHTML = html;
-  $('#d-close').addEventListener('click', () => { S.selected = null; $('#detail-empty').classList.remove('hidden'); $('#detail-inner').classList.add('hidden'); syncSelection(); updateStatusInfo(); });
+  $('#d-close').addEventListener('click', () => { S.selected = null; $('#detail-empty').classList.remove('hidden'); $('#detail-inner').classList.add('hidden'); bus.syncSelection(); updateStatusInfo(); });
   $('#d-fav').addEventListener('click', toggleFavorite);
   $('#d-play').addEventListener('click', () => runMachine(d.name));
   $('#d-adv').addEventListener('click', () => openRunAdvance(d.name));
@@ -187,7 +187,13 @@ function artItems(kinds) {
 function artLabel(it) { return it.label + (it.n > 1 ? ` #${it.i + 1}` : ''); }
 
 /* some art packs ship 32-bit .ico icons that the WebView cannot decode in <img>: rebuild the DIB by hand and swap in a PNG */
-const icoCache = new Map(); // icon URL -> PNG data URL, or null when it cannot be decoded
+const ICO_CACHE_MAX = 64;
+const icoCache = new Map(); // icon URL -> PNG data URL, or null when it cannot be decoded (LRU)
+function icoCacheSet(url, val) {
+  icoCache.delete(url);
+  icoCache.set(url, val);
+  while (icoCache.size > ICO_CACHE_MAX) icoCache.delete(icoCache.keys().next().value);
+}
 async function icoFallback(img, holder) {
   if (!img) return;
   const url = img.src;
@@ -198,7 +204,7 @@ async function icoFallback(img, holder) {
     if (png) img.src = png; else miss();
     return;
   }
-  const fail = () => { icoCache.set(url, null); miss(); };
+  const fail = () => { icoCacheSet(url, null); miss(); };
   try {
     const res = await fetch(url);
     if (!res.ok) { fail(); return; }
@@ -236,7 +242,7 @@ async function icoFallback(img, holder) {
     }
     ctx.putImageData(id, 0, 0);
     const png = cv.toDataURL('image/png');
-    icoCache.set(url, png);
+    icoCacheSet(url, png);
     if (img.src === url) img.src = png; // still the same picture? (lightbox may have moved on while fetching)
   } catch (e) { fail(); }
 }
@@ -424,10 +430,10 @@ export async function toggleFav(name) {
       const btn = $('#d-fav');
       if (btn) btn.classList.toggle('on', add);
     }
-    syncFavStar(name);
+    bus.syncFavStar(name);
     toast(add ? T('已加入收藏') : T('已取消收藏'), name, 'ok');
-    loadFolders();
-    if (S.folder === 'favorite' && !add) reloadList();
+    bus.loadFolders();
+    if (S.folder === 'favorite' && !add) bus.reloadList();
   } catch (e) { toast(T('收藏失败'), e.message, 'err'); }
 }
 
@@ -517,7 +523,7 @@ export async function runMachine(name, opts = {}) {
   try {
     const r = await apiPost('/api/run', { name, opts });
     toast(T('已启动 ') + name, (r.args || []).join(' '), 'ok');
-    pollState();
+    bus.pollState();
   } catch (e) {
     toast(T('启动失败'), e.message, 'err');
   }
@@ -666,3 +672,5 @@ async function openIps(name) {
   });
   runBtn.addEventListener('click', () => { closeModal(); runMachine(name); });
 }
+
+Object.assign(bus, { selectMachine, runMachine, toggleFav, closeLightbox, lightboxStep });

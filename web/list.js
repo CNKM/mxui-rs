@@ -3,8 +3,8 @@ import { $, esc, fmtNum, debounce, api, htmlToEl } from './util.js';
 import { T } from './i18n.js';
 import { S, UI } from './state.js';
 import { toast } from './ui.js';
-import { updateStatusInfo } from './app.js';
-import { selectMachine, runMachine, toggleFav } from './detail.js';
+import { updateStatusInfo } from './status.js';
+import { bus } from './bus.js';
 
 const CHUNK = 60;
 const FIRST_BATCH = 300; // first list request loads several screens at once so rows are filled right away
@@ -37,6 +37,7 @@ function listParams(offset, limit) {
   p.set('me', S.filters.me);
   p.set('st', S.filters.st);
   p.set('chd', S.filters.chd);
+  if (S.excluded.length) p.set('ex', JSON.stringify(S.excluded));
   p.set('sort', S.sort);
   p.set('asc', S.asc ? '1' : '0');
   p.set('offset', offset);
@@ -165,7 +166,13 @@ function romBadge(r) {
 const MTYPE_NAME = [T('街机'), T('家用机'), T('系统'), T('设备')];
 const MTYPE_CLS = ['arcade', 'console', 'system', 'device'];
 
-// row icon: a missing icon (404) is remembered so scrolling back never requests it again
+// row icon: a missing icon (404) is remembered so scrolling back never requests it again; the
+// set is capped so a huge library cannot grow it without bound (it is only a request cache)
+const MISSING_ICONS_MAX = 4000;
+function rememberMissingIcon(n) {
+  if (listUi.missingIcons.size >= MISSING_ICONS_MAX) listUi.missingIcons.clear();
+  listUi.missingIcons.add(n);
+}
 function iconHtml(n) {
   const letter = esc((n || '?')[0]);
   if (listUi.missingIcons.has(n)) return `<span class="fallback">${letter}</span>`;
@@ -247,7 +254,7 @@ function onImgError(e) {
   if (!img || img.tagName !== 'IMG') return;
   if (img.dataset.ico) {
     const n = img.dataset.ico;
-    listUi.missingIcons.add(n);
+    rememberMissingIcon(n);
     const ico = img.closest('.row-ico');
     if (ico) ico.innerHTML = `<span class="fallback">${esc((n || '?')[0])}</span>`;
     return;
@@ -372,8 +379,8 @@ export function selectFirstResult() {
   const inp = $('#search');
   if (inp) inp.blur();
   const r = listUi.cache.get(0);
-  if (r) selectMachine(r.n);
-  else fetchChunk(0, listUi.gen).then(() => { const rr = listUi.cache.get(0); if (rr) selectMachine(rr.n); });
+  if (r) bus.selectMachine(r.n);
+  else fetchChunk(0, listUi.gen).then(() => { const rr = listUi.cache.get(0); if (rr) bus.selectMachine(rr.n); });
   return true;
 }
 // the search box asked for the first result before it arrived: select it when the list lands
@@ -396,8 +403,8 @@ export function stepSelection(delta) {
   const wrap = $('#list-wrap');
   const targetTop = S.view === 'list' ? idx * UI.rowH : Math.floor(idx / Math.max(1, gridCols())) * 226;
   if (targetTop < wrap.scrollTop + 40 || targetTop > wrap.scrollTop + wrap.clientHeight - 80) wrap.scrollTop = Math.max(0, targetTop - 80);
-  if (r) selectMachine(r.n);
-  else { fetchChunk(Math.floor(idx / CHUNK), listUi.gen).then(() => { const rr = listUi.cache.get(idx); if (rr) selectMachine(rr.n); }); }
+  if (r) bus.selectMachine(r.n);
+  else { fetchChunk(Math.floor(idx / CHUNK), listUi.gen).then(() => { const rr = listUi.cache.get(idx); if (rr) bus.selectMachine(rr.n); }); }
 }
 
 $('#list-wrap').addEventListener('scroll', () => renderVisible(), { passive: true });
@@ -407,20 +414,22 @@ $('#list-wrap').addEventListener('click', (e) => {
   const star = e.target.closest('.fav-btn');
   if (star) {
     const host = star.closest('[data-name]');
-    if (host) toggleFav(host.dataset.name);
+    if (host) bus.toggleFav(host.dataset.name);
     return;
   }
   const el = e.target.closest('.row,.gcard');
   if (!el) return;
   const name = el.dataset.name;
-  if (e.target.closest('.gplay')) { runMachine(name); return; }
+  if (e.target.closest('.gplay')) { bus.runMachine(name); return; }
   const idx = Number(el.dataset.i);
   if (Number.isFinite(idx)) listUi.selIdx = idx;
-  selectMachine(name);
+  bus.selectMachine(name);
 });
 $('#list-wrap').addEventListener('dblclick', (e) => {
   if (e.target.closest('.fav-btn')) return;
   const el = e.target.closest('.row,.gcard');
   if (!el) return;
-  runMachine(el.dataset.name);
+  bus.runMachine(el.dataset.name);
 });
+
+Object.assign(bus, { reloadList, syncSelection, syncFavStar, doRenderVisible, updateResultInfo, selectFirstResult, stepSelection, requestJumpFirst });

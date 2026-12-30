@@ -56,18 +56,19 @@ fn load_cn(mame_dir: &Path, names_list: &str) -> HashMap<String, String> {
 
 /// 把游戏名称列表的选择写进 MAME 自己的 `ui.ini`：`system_names = name`（空 = 默认，英文）。
 /// 只改 `system_names` 这一行（没有就追加），写前备份 `ui.ini.mxui-rs.bak`；不动其它选项。
-pub fn write_system_names(mame_dir: &Path, name: &str) {
+/// 返回写入失败的原因（调用方决定是日志还是提示用户）。
+pub fn write_system_names(mame_dir: &Path, name: &str) -> Result<(), String> {
     let name = name.trim();
     let ui = mame_dir.join("ui.ini");
     let mut ini = MameIni::load(&ui);
     let cur = ini.get("system_names").unwrap_or_default();
     if cur == name {
-        return;
+        return Ok(());
     }
     if name.is_empty() {
         // 清除：写回默认（空）。ui.ini 里本来就没有这一行时已经是默认，不必动文件
         if ini.get("system_names").is_none() {
-            return;
+            return Ok(());
         }
         ini.set("system_names", "");
     } else {
@@ -76,7 +77,7 @@ pub fn write_system_names(mame_dir: &Path, name: &str) {
     if ui.is_file() {
         let _ = std::fs::copy(&ui, mame_dir.join("ui.ini.mxui-rs.bak"));
     }
-    let _ = ini.save();
+    ini.save().map_err(|e| format!("{}: {}", ui.to_string_lossy(), e))
 }
 
 /// Run `mame -listxml`, parse it as a stream and write the machines into a staging table chunk
@@ -434,7 +435,7 @@ pub fn audit_sig(mame_dir: &Path, ini: &MameIni) -> String {
 /// Kick off a ROM audit in the background (progress goes through `set_progress`).
 /// Returns false when another audit is already running.
 pub fn spawn_audit(st: Arc<AppState>) -> bool {
-    if st.auditing.swap(true, Ordering::SeqCst) {
+    if !st.try_begin_work(crate::state::WORK_AUDITING) {
         return false;
     }
     let st2 = st.clone();
@@ -455,7 +456,11 @@ pub fn spawn_audit(st: Arc<AppState>) -> bool {
             }
             Err(e) => crate::state::set_audit_error(&st2, crate::tr!("校验 ROM 失败：{}", e)),
         }
-        st2.auditing.store(false, Ordering::SeqCst);
+        st2.end_work();
+        // a rebuild requested while the audit held the slot runs now
+        if st2.pending_rebuild.swap(false, Ordering::SeqCst) {
+            ensure_data(st2.clone(), false);
+        }
     });
     true
 }
@@ -463,8 +468,8 @@ pub fn spawn_audit(st: Arc<AppState>) -> bool {
 /// Ensure DB is populated; runs in background. Failures go through the progress channel
 /// (stage "error" + message) so the UI can show the reason and offer a retry.
 pub fn ensure_data(st: Arc<AppState>, force: bool) {
-    if st.busy.swap(true, Ordering::SeqCst) {
-        // a build is already running (e.g. the MAME folder was changed mid-build): run again afterwards
+    if !st.try_begin_work(crate::state::WORK_BUILDING) {
+        // a build or a manual ROM audit holds the slot: run again afterwards
         st.pending_rebuild.store(true, Ordering::SeqCst);
         return;
     }
@@ -474,15 +479,13 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             let t0 = std::time::Instant::now();
             set_progress(&st2, "init", 0, 0);
             crate::logging::log(format!("ensure_data start (force={})", force));
-            // never build while a manual ROM audit is running: the audit updates the machines
-            // rows while a rebuild swaps the machines table
-            while st2.auditing.load(Ordering::SeqCst) {
-                std::thread::sleep(std::time::Duration::from_millis(120));
-            }
+            // (a manual ROM audit cannot be running here: both jobs take the same work slot)
             let cfg = crate::lock::rd(&st2.cfg).clone();
             // 启动时同步：已配置的游戏名称列表 → MAME 的 ui.ini `system_names`
             if !cfg.names_list.trim().is_empty() {
-                write_system_names(&cfg.dir(), &cfg.names_list);
+                if let Err(e) = write_system_names(&cfg.dir(), &cfg.names_list) {
+                    crate::logging::log(format!("ui.ini system_names write failed: {}", e));
+                }
             }
             let exe = cfg.mame_exe_path();
             if !exe.is_file() {
@@ -574,7 +577,7 @@ pub fn ensure_data(st: Arc<AppState>, force: bool) {
             Ok(Err(e)) => crate::state::set_error(&st, e),
             Err(e) => crate::state::set_error(&st, crate::tr!("后台任务异常：{}", e)),
         }
-        st.busy.store(false, Ordering::SeqCst);
+        st.end_work();
         if st.pending_rebuild.swap(false, Ordering::SeqCst) {
             ensure_data(st.clone(), false);
         } else {
@@ -614,20 +617,20 @@ mod tests {
         let d = temp_dir("sysnames");
         let ui = d.join("ui.ini");
         std::fs::write(&ui, "historypath              G:\\ext\\history\nsystem_names              old.lst\n").unwrap();
-        write_system_names(&d, "mame_cn.lst");
+        write_system_names(&d, "mame_cn.lst").unwrap();
         let text = std::fs::read_to_string(&ui).unwrap();
         assert!(text.contains("system_names              mame_cn.lst"));
         assert!(text.contains("historypath              G:\\ext\\history"));
         assert!(d.join("ui.ini.mxui-rs.bak").is_file());
         // clearing writes the default (empty) value back
-        write_system_names(&d, "");
+        write_system_names(&d, "").unwrap();
         assert_eq!(MameIni::load(&ui).get("system_names").as_deref(), Some(""));
         // no line at all + empty value: the file must not be touched
         let d2 = temp_dir("sysnames2");
         let ui2 = d2.join("ui.ini");
         std::fs::write(&ui2, "historypath              dats\n").unwrap();
         let before = std::fs::read_to_string(&ui2).unwrap();
-        write_system_names(&d2, "");
+        write_system_names(&d2, "").unwrap();
         assert_eq!(std::fs::read_to_string(&ui2).unwrap(), before);
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&d2);
