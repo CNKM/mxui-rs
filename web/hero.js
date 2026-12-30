@@ -148,6 +148,9 @@ export async function loadHero() {
     if (last) await resolveLastRunTitle(last, d, name);
     if (seq !== heroUi.seq) return;
     renderHeroStats();
+    // every successful random pick opens its details right away (skip when that machine is already shown,
+    // so re-picking it does not reset the detail tab)
+    if (S.selected !== name) selectMachine(name, d);
   } catch (e) { /* ignore */ } finally {
     if (seq === heroUi.seq) playBtn.disabled = false;
   }

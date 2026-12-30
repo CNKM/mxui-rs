@@ -26,7 +26,6 @@ export async function renderIniTab(body) {
     if (token !== iniToken) return;
     if (!ini.exists) { body.innerHTML = `<div class="muted">${T('未找到 mame.ini（{path}）。请先在 MAME 目录生成配置（<span class="mono">mame.exe -createconfig</span>）。', { path: esc(ini.path) })}</div>`; return; }
     const META = INI_META || {};
-    const TYPE_LABEL = { bool: T('开关'), num: T('数字'), path: T('路径'), text: T('文本'), enum: T('选择'), vec: T('多值') };
     const ctlHtml = (key, value) => {
       const m = META[key] || ['text', '', null];
       const t = m[0], ex = m[2] || {};
@@ -82,7 +81,7 @@ export async function renderIniTab(body) {
         cnt[g]++; cnt.all++;
         // same two-column form rows as the other settings tabs: label column left, control left
         secItems.push(`<div class="form-row ini-item" data-key="${esc(o.key)}" data-type="${(META[o.key] || ['text'])[0]}" data-orig="${esc(o.value)}" data-group="${g}"${isCommon ? ' data-common="1"' : ''}>` +
-          `<div class="fl"><div class="ini-name"><code>${esc(o.key)}</code><span class="ini-type">${TYPE_LABEL[(META[o.key] || ['text'])[0]] || T('文本')}</span></div><small class="ini-desc">${esc((META[o.key] || ['text', T('（暂无说明）')])[1] || '')}</small></div>` +
+          `<div class="fl"><div class="ini-name"><code>${esc(o.key)}</code></div><small class="ini-desc">${esc((META[o.key] || ['text', T('（暂无说明）')])[1] || '')}</small></div>` +
           `${ctlHtml(o.key, o.value)}</div>`);
       }
       items.push(`<div class="ini-section" data-sec="${esc(sec.name)}" data-group="${g}"><h4>${esc(sec.name)}<span class="ini-sec-n">${sec.options.length}</span></h4><div class="ini-grid">${secItems.join('')}</div></div>`);

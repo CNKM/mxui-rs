@@ -11,7 +11,7 @@ import { showDetailRating, rateDetail } from './hero.js';
 const detailUi = { seq: 0, tab: 'art', infoTexts: null, artKinds: null, artGroup: 'all' };
 
 /* ---------------- selection / detail ---------------- */
-export async function selectMachine(name) {
+export async function selectMachine(name, pre) {
   if (!name) return;
   S.selected = name;
   updateStatusInfo();
@@ -27,7 +27,7 @@ export async function selectMachine(name) {
   $('#detail-inner').innerHTML = `<div style="padding:30px;display:flex;flex-direction:column;gap:12px"><div class="skeleton" style="height:150px"></div><div class="skeleton" style="height:24px;width:70%"></div><div class="skeleton" style="height:16px;width:45%"></div><div class="skeleton" style="height:90px"></div></div>`;
   try {
     const [d, info, art] = await Promise.all([
-      api('/api/game/' + encodeURIComponent(name)),
+      pre && pre.name === name ? Promise.resolve(pre) : api('/api/game/' + encodeURIComponent(name)),
       api('/api/game/' + encodeURIComponent(name) + '/info').catch(() => ({})),
       api('/api/game/' + encodeURIComponent(name) + '/art').catch(() => ({ kinds: [] })),
     ]);

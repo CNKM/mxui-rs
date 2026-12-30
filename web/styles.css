@@ -729,8 +729,6 @@ input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 .ini-item.dirty .ini-name code { color: var(--warn); }
 .ini-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .ini-name code { font-family: var(--mono); font-size: 12.5px; color: #9ad9f5; }
-/* the type badge closes the label column: its right edge lines up for every row */
-.ini-type { margin-left: auto; flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, .055); color: var(--txt-3); border: 1px solid var(--line); white-space: nowrap; }
 .form-row .fl small.ini-desc { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--txt-2); }
 .modal .modal-body .stepper input, .modal .modal-body .ctl-path input, .modal .modal-body .vec-ctl input { background: transparent; }
 
