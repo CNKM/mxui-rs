@@ -1,19 +1,19 @@
 /* ============================================================
-   ui_kit.js - reusable UI pieces shared by the shell and modals
+   ui_kit.js - reusable form controls shared by the shell and modals
    - enhanceSelect(): native <select> -> glass button + portal menu
    - enhanceNumber(): native number input -> custom stepper
    - enhanceControls(root): upgrade every control under root
-   - boot modal: startup waiting overlay driven by /api/state
    ============================================================ */
 
-/* ---------------- custom controls: select dropdown + number stepper ---------------- */
 let openCSelect = null;
-function closeCSelect() {
-  if (!openCSelect) return;
+// returns true when a dropdown menu was open (used by the Escape key handler)
+export function closeCSelect() {
+  if (!openCSelect) return false;
   const w = openCSelect; openCSelect = null;
   w.classList.remove('open');
   if (w._menu && w._menu.parentNode) w._menu.parentNode.removeChild(w._menu);
   w._menu = null;
+  return true;
 }
 document.addEventListener('mousedown', (e) => {
   if (openCSelect && !openCSelect.contains(e.target) && !(openCSelect._menu && openCSelect._menu.contains(e.target))) closeCSelect();
@@ -118,7 +118,7 @@ function enhanceNumber(inp) {
   inp.addEventListener('wheel', (e) => { if (document.activeElement === inp) { e.preventDefault(); bump(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
 }
 
-function enhanceControls(root) {
+export function enhanceControls(root) {
   const r = root || document;
   r.querySelectorAll('select:not([data-enh])').forEach(enhanceSelect);
   r.querySelectorAll('input[type=number]:not([data-enh])').forEach(enhanceNumber);

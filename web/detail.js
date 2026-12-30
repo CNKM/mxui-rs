@@ -1,14 +1,26 @@
-'use strict';
 /* detail panel, lightbox, launching games, IPS patches */
+import { $, $$, esc, fmtSize, api, apiPost } from './util.js';
+import { T } from './i18n.js';
+import { S } from './state.js';
+import { toast, openModal, closeModal } from './ui.js';
+import { loadFolders, updateStatusInfo, pollState } from './app.js';
+import { reloadList, syncSelection, syncFavStar } from './list.js';
+import { showDetailRating, rateDetail } from './hero.js';
+
+// detail-owned state (was part of the shared S / UI objects)
+const detailUi = { seq: 0, tab: 'art', infoTexts: null, artKinds: null, artGroup: 'all' };
+
 /* ---------------- selection / detail ---------------- */
-async function selectMachine(name) {
+export async function selectMachine(name) {
   if (!name) return;
   S.selected = name;
+  updateStatusInfo();
   S.detail = null;
-  S.infoTexts = null;
-  S.artKinds = null;
-  S.detailTab = 'art';
-  const seq = ++UI.selectSeq;
+  detailUi.infoTexts = null;
+  detailUi.artKinds = null;
+  detailUi.artGroup = 'all';
+  detailUi.tab = 'art';
+  const seq = ++detailUi.seq;
   syncSelection();
   $('#detail-empty').classList.add('hidden');
   $('#detail-inner').classList.remove('hidden');
@@ -19,13 +31,13 @@ async function selectMachine(name) {
       api('/api/game/' + encodeURIComponent(name) + '/info').catch(() => ({})),
       api('/api/game/' + encodeURIComponent(name) + '/art').catch(() => ({ kinds: [] })),
     ]);
-    if (seq !== UI.selectSeq) return;
+    if (seq !== detailUi.seq) return;
     S.detail = d;
-    S.infoTexts = info || {};
-    S.artKinds = art.kinds || [];
+    detailUi.infoTexts = info || {};
+    detailUi.artKinds = art.kinds || [];
     renderDetail();
   } catch (e) {
-    if (seq !== UI.selectSeq) return;
+    if (seq !== detailUi.seq) return;
     $('#detail-inner').innerHTML = `<div style="padding:24px;color:var(--txt-2)">${T('加载失败：')}${esc(e.message)}</div>`;
   }
 }
@@ -42,18 +54,16 @@ function statusChip(ds) {
 function renderDetail() {
   const d = S.detail;
   if (!d) return;
+  updateStatusInfo(); // the localized title is known now
   const a = d.audit || {};
   const loc = d.localized || '';
   const title = loc || d.description || d.name;
   const sub = loc ? (d.description || '') : '';
   const fav = d.favorite ? 'on' : '';
-  const romsOk = a.audited && a.roms_bad === 0 && (a.roms_good === a.roms_total);
-  const romCls = !a.audited ? '' : (romsOk ? 'ok' : (a.roms_bad > 0 ? 'bad' : 'warn'));
-  const disp = (d.displays && d.displays[0]) || null;
 
   let html = `
   <div class="d-hero">
-    <img src="/api/art/title/${encodeURIComponent(d.name)}" onerror="this.onerror=null;this.src='/api/art/snap/${encodeURIComponent(d.name)}';this.onerror=function(){this.style.display='none'}">
+    <img src="/api/art/title/${encodeURIComponent(d.name)}" data-dhero="${esc(d.name)}" alt="">
     <div class="d-scrim"></div>
     <button class="d-fav ${fav}" id="d-fav" title="${T('收藏 / 取消收藏')}">★</button>
     <button class="d-close" id="d-close" title="${T('关闭')}">×</button>
@@ -66,7 +76,7 @@ function renderDetail() {
       <span class="meta-chip"><b>${esc(d.year || '----')}</b></span>
       <span class="meta-chip">${esc(d.manufacturer || T('未知厂商'))}</span>
       <span class="meta-chip accent">${MTYPE_NAMES[d.mtype] ?? '—'}</span>
-      ${a.available ? `<span class="meta-chip ok">${T('✓ 可运行')}</span>` : `<span class="meta-chip bad">${T('✕ ROM 不完整')}</span>`}
+      ${d.runnable === false ? `<span class="meta-chip bad">${T('不可运行')}</span>` : (a.available ? `<span class="meta-chip ok">${T('✓ 可运行')}</span>` : `<span class="meta-chip bad">${T('✕ ROM 不完整')}</span>`)}
       ${d.savestate >= 1 ? `<span class="meta-chip">${T('存档 ✓')}</span>` : ''}
     </div>
   </div>
@@ -87,7 +97,7 @@ function renderDetail() {
   <div class="d-body" id="d-body"></div>`;
 
   $('#detail-inner').innerHTML = html;
-  $('#d-close').addEventListener('click', () => { S.selected = null; $('#detail-empty').classList.remove('hidden'); $('#detail-inner').classList.add('hidden'); syncSelection(); });
+  $('#d-close').addEventListener('click', () => { S.selected = null; $('#detail-empty').classList.remove('hidden'); $('#detail-inner').classList.add('hidden'); syncSelection(); updateStatusInfo(); });
   $('#d-fav').addEventListener('click', toggleFavorite);
   $('#d-play').addEventListener('click', () => runMachine(d.name));
   $('#d-adv').addEventListener('click', () => openRunAdvance(d.name));
@@ -95,12 +105,143 @@ function renderDetail() {
   showDetailRating(d.score ?? 0);
   $('#d-rate-down').addEventListener('click', () => rateDetail(-1));
   $('#d-rate-up').addEventListener('click', () => rateDetail(1));
-  $$('.d-tab', $('#detail-inner')).forEach((b) => b.addEventListener('click', () => { S.detailTab = b.dataset.tab; $$('.d-tab', $('#detail-inner')).forEach((x) => x.classList.toggle('active', x === b)); renderDetailBody(); }));
+  $$('.d-tab', $('#detail-inner')).forEach((b) => b.addEventListener('click', () => { detailUi.tab = b.dataset.tab; $$('.d-tab', $('#detail-inner')).forEach((x) => x.classList.toggle('active', x === b)); renderDetailBody(); }));
   renderDetailBody();
 }
 
 function tabBtn(id, label) {
-  return `<button class="d-tab ${S.detailTab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`;
+  return `<button class="d-tab ${detailUi.tab === id ? 'active' : ''}" data-tab="${id}">${label}</button>`;
+}
+
+/* ---------------- gallery (art tab) ---------------- */
+const ART_KIND_LABEL = {
+  snap: T('游戏截图 Snap'), title: T('标题画面 Title'), flyer: T('宣传单 Flyer'), cabinet: T('街机框体 Cabinet'),
+  marquee: T('灯箱 Marquee'), cpanel: T('控制面板 CPanel'), pcb: T('电路板 PCB'), cover: T('封面 Cover'),
+  end: T('结局 End'), boss: 'Boss', logo: 'Logo', score: T('高分 Score'), versus: T('对战 Versus'),
+  gameover: 'GameOver', select: T('选人 Select'), artpreview: T('艺术预览 Artwork'), howto: T('操作说明 HowTo'), icon: T('图标 Icon'),
+};
+// natural aspect of each asset family: cards are never cropped (object-fit: contain inside these frames)
+const ART_KIND_RATIO = {
+  flyer: 'r-tall', cabinet: 'r-tall', cover: 'r-tall',
+  marquee: 'r-wide', logo: 'r-wide',
+  icon: 'r-square',
+};
+const ART_GROUPS = [
+  { id: 'screens', label: '画面', kinds: ['snap', 'title', 'score', 'versus', 'gameover', 'select', 'end', 'howto', 'boss'] },
+  { id: 'cabinet', label: '机台', kinds: ['cabinet', 'marquee', 'cpanel', 'pcb'] },
+  { id: 'print', label: '印刷', kinds: ['flyer', 'cover'] },
+  { id: 'marks', label: '标识', kinds: ['icon', 'logo', 'artpreview'] },
+];
+const ART_GROUP_OF = {};
+for (const g of ART_GROUPS) for (const k of g.kinds) ART_GROUP_OF[k] = g.id;
+
+function artItems(kinds) {
+  const count = new Map((kinds || []).map((k) => [k.kind, k.count || 0]));
+  const name = S.detail ? S.detail.name : '';
+  const items = [];
+  const push = (kind, group) => {
+    const total = Math.min(count.get(kind) || 0, 4);
+    for (let i = 0; i < total; i++) {
+      items.push({
+        kind, i, n: total, group,
+        ratio: ART_KIND_RATIO[kind] || 'r-screen',
+        label: ART_KIND_LABEL[kind] || kind,
+        url: `/api/art/${kind}/${encodeURIComponent(name)}/${i}`,
+      });
+    }
+  };
+  for (const g of ART_GROUPS) for (const k of g.kinds) push(k, g.id);
+  for (const k of count.keys()) if (!ART_GROUP_OF[k]) push(k, 'screens');
+  return items;
+}
+
+function artLabel(it) { return it.label + (it.n > 1 ? ` #${it.i + 1}` : ''); }
+
+/* some art packs ship 32-bit .ico icons that the WebView cannot decode in <img>: rebuild the DIB by hand and swap in a PNG */
+const icoCache = new Map(); // icon URL -> PNG data URL, or null when it cannot be decoded
+async function icoFallback(img, holder) {
+  if (!img) return;
+  const url = img.src;
+  if (!url || url.startsWith('data:')) return;
+  const miss = () => { if (holder && img.src === url) holder.classList.add('art-miss'); };
+  if (icoCache.has(url)) {
+    const png = icoCache.get(url);
+    if (png) img.src = png; else miss();
+    return;
+  }
+  const fail = () => { icoCache.set(url, null); miss(); };
+  try {
+    const res = await fetch(url);
+    if (!res.ok) { fail(); return; }
+    const dv = new DataView(await res.arrayBuffer());
+    if (dv.byteLength < 22 || dv.getUint32(0, true) !== 0x00010000) { fail(); return; }
+    const n = dv.getUint16(4, true);
+    let best = -1;
+    let bestArea = 0;
+    for (let i = 0; i < n; i++) {
+      const w = dv.getUint8(6 + i * 16) || 256;
+      const h = dv.getUint8(7 + i * 16) || 256;
+      if (w * h > bestArea) { bestArea = w * h; best = i; }
+    }
+    if (best < 0) { fail(); return; }
+    const bpp = dv.getUint16(6 + best * 16 + 6, true);
+    const off = dv.getUint32(6 + best * 16 + 12, true);
+    if (bpp !== 32 || off + 40 > dv.byteLength) { fail(); return; }
+    const w = dv.getInt32(off + 4, true);
+    const h = Math.abs(dv.getInt32(off + 8, true)) / 2;
+    if (w <= 0 || h <= 0 || off + 40 + w * h * 4 > dv.byteLength) { fail(); return; }
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d');
+    const id = ctx.createImageData(w, h);
+    const base = off + 40;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const si = base + ((h - 1 - y) * w + x) * 4;
+        const di = (y * w + x) * 4;
+        id.data[di] = dv.getUint8(si + 2);
+        id.data[di + 1] = dv.getUint8(si + 1);
+        id.data[di + 2] = dv.getUint8(si);
+        id.data[di + 3] = dv.getUint8(si + 3);
+      }
+    }
+    ctx.putImageData(id, 0, 0);
+    const png = cv.toDataURL('image/png');
+    icoCache.set(url, png);
+    if (img.src === url) img.src = png; // still the same picture? (lightbox may have moved on while fetching)
+  } catch (e) { fail(); }
+}
+
+function renderArtTab(body, items) {
+  const groups = ART_GROUPS
+    .map((g) => ({ id: g.id, label: g.label, count: items.filter((x) => x.group === g.id).length }))
+    .filter((g) => g.count > 0);
+  if (detailUi.artGroup !== 'all' && !groups.some((g) => g.id === detailUi.artGroup)) detailUi.artGroup = 'all';
+  const shown = detailUi.artGroup === 'all' ? items : items.filter((x) => x.group === detailUi.artGroup);
+  const hero = shown[0];
+  const rest = shown.slice(1).map((it, k) => ({ it, i: k + 1 }));
+  // the grid pairs cards two per row: keep full-width banners last so they don't leave a hole mid-grid
+  const cards = [...rest.filter((x) => x.it.ratio !== 'r-wide'), ...rest.filter((x) => x.it.ratio === 'r-wide')];
+  const chips = [{ id: 'all', label: '全部', count: items.length }, ...groups]
+    .map((g) => `<button class="art-chip ${detailUi.artGroup === g.id ? 'active' : ''}" data-art-group="${g.id}">${esc(T(g.label))}<i>${g.count}</i></button>`)
+    .join('');
+  let html = `<div class="art-tab">
+    <div class="art-chips">${chips}</div>
+    <div class="art-hero ${hero.ratio}" data-art="0"><img src="${hero.url}" alt=""></div>
+    <div class="art-hero-cap"><b>${esc(artLabel(hero))}</b><span>${T('点击放大')}</span></div>`;
+  if (cards.length) {
+    html += `<div class="art-masonry">${cards.map(({ it, i }) => `<figure class="art-card ${it.ratio}" data-art="${i}"><div class="art-frame"><img loading="lazy" src="${it.url}" alt=""></div><figcaption>${esc(artLabel(it))}</figcaption></figure>`).join('')}</div>`;
+  }
+  html += '</div>';
+  body.innerHTML = html;
+  body.querySelectorAll('.art-hero img, .art-frame img').forEach((im) => {
+    im.addEventListener('error', () => icoFallback(im, im.parentElement), { once: true });
+  });
+  body.querySelectorAll('[data-art]').forEach((el) => el.addEventListener('click', () => openLightbox(shown, Number(el.dataset.art))));
+  body.querySelectorAll('[data-art-group]').forEach((b) => b.addEventListener('click', () => {
+    detailUi.artGroup = b.dataset.artGroup;
+    renderDetailBody();
+  }));
 }
 
 function renderDetailBody() {
@@ -108,10 +249,10 @@ function renderDetailBody() {
   const body = $('#d-body');
   if (!d || !body) return;
   const a = d.audit || {};
-  const tab = S.detailTab;
+  const tab = detailUi.tab;
   if (tab === 'overview') {
     const disp = (d.displays && d.displays[0]) || null;
-    const info = S.infoTexts || {};
+    const info = detailUi.infoTexts || {};
     const history = info.history || '';
     const mi = info.mameinfo || '';
     let html = `<div class="tiles">
@@ -143,7 +284,7 @@ function renderDetailBody() {
   }
 
   if (tab === 'info') {
-    const info = S.infoTexts || {};
+    const info = detailUi.infoTexts || {};
     const order = [['history', T('游戏历史 History')], ['mameinfo', T('MAME 信息 MAMEINFO')], ['command', T('出招表 Command')], ['gameinit', T('初始化设置 GameInit')], ['story', T('故事 Story')], ['sysinfo', T('系统信息 Sysinfo')], ['scores', T('高分榜 MARP Scores')]];
     let html = '';
     let any = false;
@@ -200,20 +341,9 @@ function renderDetailBody() {
   }
 
   if (tab === 'art') {
-    const kinds = S.artKinds || [];
-    if (!kinds.length) { body.innerHTML = `<div class="muted">${T('该机台暂无图片资源（snap / title / flyer / cabinet 等目录或 zip 中未找到）。')}</div>`; return; }
-    const KIND_LABEL = { snap: T('游戏截图 Snap'), title: T('标题画面 Title'), flyer: T('宣传单 Flyer'), cabinet: T('街机框体 Cabinet'), marquee: T('灯箱 Marquee'), cpanel: T('控制面板 CPanel'), pcb: T('电路板 PCB'), cover: T('封面 Cover'), end: T('结局 End'), boss: 'Boss', logo: 'Logo', score: T('高分 Score'), versus: T('对战 Versus'), gameover: 'GameOver', select: T('选人 Select'), artpreview: T('艺术预览 Artwork'), howto: T('操作说明 HowTo'), icon: T('图标 Icon') };
-    let html = '<div class="art-grid">';
-    for (const k of kinds) {
-      const n = Math.min(k.count || 1, 4);
-      for (let i = 0; i < n; i++) {
-        const url = `/api/art/${k.kind}/${encodeURIComponent(d.name)}/${i}`;
-        html += `<div class="art-thumb" data-full="${url}"><img loading="lazy" src="${url}"><span>${esc(KIND_LABEL[k.kind] || k.kind)}${n > 1 ? ' #' + (i + 1) : ''}</span></div>`;
-      }
-    }
-    html += '</div>';
-    body.innerHTML = html;
-    body.querySelectorAll('.art-thumb').forEach((t) => t.addEventListener('click', () => openLightbox(t.dataset.full)));
+    const items = artItems(detailUi.artKinds || []);
+    if (!items.length) { body.innerHTML = `<div class="muted">${T('该机台暂无图片资源（snap / title / flyer / cabinet 等目录或 zip 中未找到）。')}</div>`; return; }
+    renderArtTab(body, items);
     return;
   }
 
@@ -252,11 +382,11 @@ async function toggleFavorite() {
 }
 
 // star on a list row / grid card (and the detail button): lit = favourited
-async function toggleFav(name) {
+export async function toggleFav(name) {
   if (!name) return;
   const add = !S.favSet.has(name);
   try {
-    await api('/api/favorite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, add }) });
+    await apiPost('/api/favorite', { name, add });
     if (add) S.favSet.add(name); else S.favSet.delete(name);
     if (S.detail && S.detail.name === name) {
       S.detail.favorite = add;
@@ -271,17 +401,62 @@ async function toggleFav(name) {
 }
 
 /* ---------------- lightbox ---------------- */
-function openLightbox(url) {
-  $('#lightbox-img').src = url;
+const lightboxUi = { items: [], idx: 0 };
+function renderLightbox() {
+  const it = lightboxUi.items[lightboxUi.idx];
+  if (!it) return;
+  const li = $('#lightbox-img');
+  li.classList.remove('art-miss');
+  li.classList.toggle('pix', it.ratio === 'r-square');
+  li.onerror = () => icoFallback(li, li);
+  li.src = it.url;
+  $('#lightbox-cap').textContent = `${lightboxUi.idx + 1} / ${lightboxUi.items.length} · ${artLabel(it)}`;
+  const strip = $('#lightbox-thumbs');
+  strip.querySelectorAll('button').forEach((b, k) => b.classList.toggle('active', k === lightboxUi.idx));
+  const act = strip.children[lightboxUi.idx];
+  if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+function openLightbox(items, idx) {
+  if (!items || !items.length) return;
+  lightboxUi.items = items;
+  lightboxUi.idx = Math.min(Math.max(idx || 0, 0), items.length - 1);
+  const strip = $('#lightbox-thumbs');
+  strip.innerHTML = items.map((it, k) => `<button type="button" class="${it.ratio === 'r-square' ? 'sq' : ''}" data-lb="${k}" title="${esc(artLabel(it))}"><img src="${it.url}" alt=""></button>`).join('');
+  strip.querySelectorAll('img').forEach((im) => im.addEventListener('error', () => icoFallback(im, im.parentElement), { once: true }));
+  strip.querySelectorAll('button').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    lightboxUi.idx = Number(b.dataset.lb);
+    renderLightbox();
+  }));
+  $('#lightbox').classList.toggle('single', items.length < 2);
+  renderLightbox();
   $('#lightbox').classList.remove('hidden');
 }
-$('#lightbox-close').addEventListener('click', () => $('#lightbox').classList.add('hidden'));
-$('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') $('#lightbox').classList.add('hidden'); });
+export function lightboxStep(d) {
+  const n = lightboxUi.items.length;
+  if (n < 2) return;
+  lightboxUi.idx = (lightboxUi.idx + d + n) % n;
+  renderLightbox();
+}
+export function closeLightbox() { $('#lightbox').classList.add('hidden'); }
+$('#lightbox-close').addEventListener('click', closeLightbox);
+$('#lightbox-prev').addEventListener('click', (e) => { e.stopPropagation(); lightboxStep(-1); });
+$('#lightbox-next').addEventListener('click', (e) => { e.stopPropagation(); lightboxStep(1); });
+$('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
+
+// detail hero image fallback (replaces the inline onerror attribute): title -> snap -> hidden
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG' || !img.dataset.dhero) return;
+  if (img.dataset.tried) { img.style.display = 'none'; return; }
+  img.dataset.tried = '1';
+  img.src = '/api/art/snap/' + encodeURIComponent(img.dataset.dhero);
+}, true);
 
 /* ---------------- run ---------------- */
-async function runMachine(name, opts = {}) {
+export async function runMachine(name, opts = {}) {
   try {
-    const r = await api('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, opts }) });
+    const r = await apiPost('/api/run', { name, opts });
     toast(T('已启动 ') + name, (r.args || []).join(' '), 'ok');
     pollState();
   } catch (e) {
@@ -290,7 +465,7 @@ async function runMachine(name, opts = {}) {
 }
 
 $('#btn-stop').addEventListener('click', async () => {
-  try { await api('/api/stop', { method: 'POST' }); toast(T('已请求停止'), '', 'ok'); } catch (e) { toast(T('停止失败'), e.message, 'err'); }
+  try { await apiPost('/api/stop'); toast(T('已请求停止'), '', 'ok'); } catch (e) { toast(T('停止失败'), e.message, 'err'); }
 });
 
 function openRunAdvance(name) {
@@ -298,7 +473,7 @@ function openRunAdvance(name) {
   const row = (id, label, type = 'text', val = '') => `<div class="form-row"><div class="fl">${label}</div><input id="${id}" type="${type}" value="${esc(val)}"></div>`;
   const sw = (id, label, on) => `<div class="form-row"><div class="fl">${label}</div><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><i></i></label></div>`;
   const html = `
-  <div class="modal-head"><h3>${T('高级启动 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-head"><h3>${T('高级启动 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" data-modal-close>×</button></div>
   <div class="modal-body">
     ${row('ra-state', T('存档状态 -state'), 'text', rd.state || '')}
     ${sw('ra-autosave', T('自动存档 -autosave'), rd.autosave)}
@@ -313,7 +488,7 @@ function openRunAdvance(name) {
     ${row('ra-software', T('软件列表项（可选，如 nes 的卡带名）'), 'text', '')}
     ${row('ra-extra', T('附加参数'), 'text', rd.extra || '')}
   </div>
-  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">${T('取消')}</button><button class="btn primary" id="ra-go">${T('启动')}</button></div>`;
+  <div class="modal-foot"><button class="btn ghost" data-modal-close>${T('取消')}</button><button class="btn primary" id="ra-go">${T('启动')}</button></div>`;
   const m = openModal(html);
   m.querySelector('#ra-go').addEventListener('click', () => {
     const opts = {
@@ -338,23 +513,23 @@ function openRunAdvance(name) {
 /* ---------------- IPS ---------------- */
 async function openIps(name) {
   let data = { patches: [] };
-  try { data = await api('/api/ips/' + encodeURIComponent(name)); } catch {}
+  try { data = await api('/api/ips/' + encodeURIComponent(name)); } catch { /* no patches */ }
   const patches = data.patches || [];
   const list = patches.length
     ? patches.map((p) => `<div class="form-row"><div class="fl">${esc(p.title || p.file)}<small>${esc(p.file)}${p.crc ? ' · crc ' + esc(p.crc) : ''}</small></div></div>`).join('')
     : `<div class="muted">${T('在 {a} 或 {b} 中没有找到补丁文件。', { a: `<span class="mono">ips/${esc(name)}/*.ips</span>`, b: `<span class="mono">ips/${esc(name)}.dat</span>` })}</div>`;
   const html = `
-  <div class="modal-head"><h3>${T('IPS 补丁 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+  <div class="modal-head"><h3>${T('IPS 补丁 ·')} <span class="mono" style="color:var(--accent)">${esc(name)}</span></h3><button class="icon-btn sm" data-modal-close>×</button></div>
   <div class="modal-body">${list}
     <div class="muted" style="margin-top:10px">${T('应用补丁会生成')} <span class="mono">ipscache/roms/${esc(name)}.zip</span>${T('，下次启动该游戏时自动以补丁版 ROM 运行（')}<span class="mono">-rompath</span> ${T('前置）。')}</div>
   </div>
-  <div class="modal-foot"><button class="btn ghost" onclick="closeModal()">${T('关闭')}</button><button class="btn primary" id="ips-apply" ${patches.length ? '' : 'disabled'}>${T('应用补丁')}</button></div>`;
+  <div class="modal-foot"><button class="btn ghost" data-modal-close>${T('关闭')}</button><button class="btn primary" id="ips-apply" ${patches.length ? '' : 'disabled'}>${T('应用补丁')}</button></div>`;
   const m = openModal(html);
   m.querySelector('#ips-apply').addEventListener('click', async () => {
     const btn = m.querySelector('#ips-apply');
     btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> ${T('应用中…')}`;
     try {
-      const r = await api('/api/ips/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+      const r = await apiPost('/api/ips/apply', { name });
       toast(T('IPS 补丁已应用'), `${T('应用')} ${r.applied} ${T('个补丁，写入')} ${r.written} ${T('个 ROM →')} ${r.zip}`, 'ok');
       closeModal();
     } catch (e) { toast(T('应用失败'), e.message, 'err'); btn.disabled = false; btn.textContent = T('应用补丁'); }

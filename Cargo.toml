@@ -1,6 +1,6 @@
 [package]
 name = "mxui-rs"
-version = "1.8.1"
+version = "1.8.2"
 edition = "2021"
 description = "Modern Rust + Web game shell for MAME (MxUI re-imagined)"
 
@@ -25,6 +25,8 @@ windows = { version = "0.62", features = ["Win32_Networking_WinHttp", "Win32_Sys
 winresource = "0.1"
 
 [profile.release]
-opt-level = 2
-codegen-units = 16
+opt-level = "z"       # size-first: this is a local UI shell, not a hot compute loop
+lto = true            # fat LTO across crates (web shell + SQLite + tokio): smallest binary
+codegen-units = 1
+panic = "abort"       # no unwind tables (a panic is a bug; the log hook still writes before abort)
 strip = true

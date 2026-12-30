@@ -1,7 +1,8 @@
 /* MAME 0.289 mame.ini 选项元数据（说明改写自 `mame.exe -showusage`）。
    每条：[类型, 中文说明, 额外参数]
    bool = 开关 · num = 数字步进器 · path = 路径 · text = 文本 · enum = 下拉选择 · vec = 多值数值 */
-(function () {
+import { T } from './i18n.js';
+
   const B = (d) => ['bool', d];
   const N = (d, min, max, step, unit) => ['num', d, { min, max, step, unit }];
   const TXT = (d) => ['text', d];
@@ -326,5 +327,4 @@
   for (let i = 0; i <= 8; i++) {
     META['bloom_lvl' + i + '_weight'] = N(T('第 {n} 级泛光权重', { n: i }) + (i === 0 ? T('（全尺寸目标）') : T('（比上一级小 1/4）')), 0, 2, 0.01);
   }
-  window.INI_META = META;
-})();
+  export const INI_META = META;

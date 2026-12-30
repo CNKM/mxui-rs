@@ -1,0 +1,11 @@
+{
+  "name": "mxui-rs-web",
+  "private": true,
+  "description": "Frontend lint guard for mxui-rs (web/ vanilla ES modules)",
+  "scripts": {
+    "lint": "eslint web"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0"
+  }
+}

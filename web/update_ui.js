@@ -2,10 +2,15 @@
    update_ui.js - self-update UI: startup check, update modal, 关于 badge
    (talks to /api/update*; kept out of app.js so the update flow stays self-contained)
    ============================================================ */
-let updTimer = null;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+import { esc, api, apiPost, sleep } from './util.js';
+import { T } from './i18n.js';
+import { S } from './state.js';
+import { toast, openModal, closeModal } from './ui.js';
 
-async function checkUpdateUi() {
+let updTimer = null;
+let aboutWatchTimer = null;
+
+export async function checkUpdateUi() {
   let u = null;
   for (let i = 0; i < 12; i++) {
     try { u = await api('/api/update'); } catch (e) { return; }
@@ -30,7 +35,7 @@ function updPct(u) {
 }
 
 // badge right after the version number in 设置 → 关于
-function syncAboutBadge() {
+export function syncAboutBadge() {
   const btn = document.querySelector('#about-upd');
   if (!btn) return;
   const u = S.update;
@@ -57,7 +62,7 @@ function showUpdateModal(u, autostart = false) {
   const notes = (u.notes || '').trim();
   const short = notes.length > 2600 ? notes.slice(0, 2600) + '\n…' : notes;
   const html = `
-    <div class="modal-head"><h3>${T('发现新版本')} <span class="mono upd-ver">v${esc(u.latest || '')}</span></h3><button class="icon-btn sm" onclick="closeModal()">×</button></div>
+    <div class="modal-head"><h3>${T('发现新版本')} <span class="mono upd-ver">v${esc(u.latest || '')}</span></h3><button class="icon-btn sm" data-modal-close>×</button></div>
     <div class="modal-body upd-body">
       <div class="upd-meta">${T('当前 v')}${esc(u.current || '')} ${T('→ 最新 v')}${esc(u.latest || '')}${u.published_at ? ` · ${esc(String(u.published_at).slice(0, 10))}` : ''}</div>
       ${short ? `<div class="upd-notes">${esc(short)}</div>` : `<div class="upd-notes">${T('修复问题并改进体验。')}</div>`}
@@ -71,7 +76,7 @@ function showUpdateModal(u, autostart = false) {
   const back = openModal(html, { cls: 'upd-modal', onClose: () => { if (updTimer) { clearInterval(updTimer); updTimer = null; } } });
   const q = (s) => back.querySelector(s);
   const page = q('#upd-page');
-  if (page) page.addEventListener('click', () => { fetch('/api/open-url?u=' + encodeURIComponent(u.url || '')).catch(() => {}); });
+  if (page) page.addEventListener('click', () => { api('/api/open-url?u=' + encodeURIComponent(u.url || '')).catch(() => {}); });
   q('#upd-later').addEventListener('click', () => closeModal());
   const go = q('#upd-go');
   if (go) go.addEventListener('click', () => beginUpdate(back));
@@ -83,7 +88,7 @@ async function beginUpdate(back) {
   const q = (s) => back.querySelector(s);
   const go = q('#upd-go');
   if (go) { go.disabled = true; go.textContent = T('正在下载…'); }
-  try { await api('/api/update/apply', { method: 'POST' }); }
+  try { await apiPost('/api/update/apply'); }
   catch (e) { toast(T('更新失败'), e.message, 'err'); if (go) { go.disabled = false; go.textContent = T('立即更新'); } return; }
   const prog = q('#upd-progress'), fill = q('#upd-fill'), pct = q('#upd-pct');
   if (prog) prog.classList.remove('hidden');
@@ -112,13 +117,29 @@ async function beginUpdate(back) {
 }
 
 // click on the 关于 badge: update right away when a newer release is known, else re-check
-async function aboutUpdateClick() {
+export async function aboutUpdateClick() {
   const btn = document.querySelector('#about-upd');
   const u = S.update || {};
   if (u.available) { showUpdateModal(u, true); return; }
   if (u.status === 'downloading' || u.status === 'ready' || u.status === 'checking') return;
   if (btn) { btn.disabled = true; btn.textContent = T('检测中…'); }
-  try { S.update = await api('/api/update/check', { method: 'POST' }); } catch (e) { toast(T('检查更新失败'), e.message, 'err'); }
+  try { S.update = await apiPost('/api/update/check'); } catch (e) { toast(T('检查更新失败'), e.message, 'err'); }
   syncAboutBadge();
   if (S.update && S.update.available) showUpdateModal(S.update, true);
+}
+
+// /api/update is only polled while 设置 → 关于 is open (it used to be fetched on every state tick)
+export function watchAboutBadge() {
+  if (aboutWatchTimer) { clearTimeout(aboutWatchTimer); aboutWatchTimer = null; }
+  const tick = async () => {
+    aboutWatchTimer = null;
+    if (!document.querySelector('#about-upd')) return;
+    if (!updTimer) { // while a download is running beginUpdate() polls at 300 ms and syncs the badge itself
+      try { S.update = await api('/api/update'); } catch (e) { /* keep the last known state */ }
+      syncAboutBadge();
+    }
+    if (!document.querySelector('#about-upd')) return;
+    aboutWatchTimer = setTimeout(tick, 900);
+  };
+  tick();
 }

@@ -19,7 +19,7 @@
       <img class="brand-mark" src="/static/icon.png" alt="MXUI-RS">
       <div class="brand-text">
         <b>MXUI<span>·RS</span></b>
-        <small class="app-ver">v1.8.1</small>
+        <small class="app-ver">v1.8.2</small>
       </div>
     </div>
 
@@ -135,6 +135,8 @@
       <span id="status-text" data-i18n>就绪</span>
     </div>
     <div class="status-right">
+      <span id="status-info" class="status-info"></span>
+      <span class="status-keys"><kbd>/</kbd><span data-i18n>搜索</span><kbd>Enter</kbd><span data-i18n>启动</span><kbd>↑</kbd><kbd>↓</kbd><span data-i18n>选择</span></span>
       <span id="status-running"></span>
       <button class="btn tiny danger hidden" id="btn-stop" data-i18n>■ 停止</button>
     </div>
@@ -142,22 +144,18 @@
 
   <div id="modal-root"></div>
   <div id="toast-root"></div>
-  <div id="lightbox" class="lightbox hidden"><img id="lightbox-img" alt=""><button class="lightbox-close" id="lightbox-close">×</button></div>
+  <div id="lightbox" class="lightbox hidden">
+    <button class="lightbox-close" id="lightbox-close" data-i18n-aria aria-label="关闭">×</button>
+    <button class="lightbox-nav prev" id="lightbox-prev" data-i18n-aria aria-label="上一张">‹</button>
+    <button class="lightbox-nav next" id="lightbox-next" data-i18n-aria aria-label="下一张">›</button>
+    <img id="lightbox-img" alt="">
+    <div class="lightbox-bar">
+      <div class="lightbox-cap" id="lightbox-cap"></div>
+      <div class="lightbox-thumbs" id="lightbox-thumbs"></div>
+    </div>
+  </div>
 </div>
 <script src="/api/lang.js"></script>
-<script src="/static/i18n.js"></script>
-<script src="/static/ini_meta.js"></script>
-<script src="/static/ui_kit.js"></script>
-<script src="/static/ini_tab.js"></script>
-<script src="/static/boot.js"></script>
-<script src="/static/update_ui.js"></script>
-<script src="/static/app.js"></script>
-  <script src="/static/list.js"></script>
-  <script src="/static/detail.js"></script>
-  <script src="/static/settings.js"></script>
-  <script src="/static/hero.js"></script>
-  <script src="/static/toolbar.js"></script>
-  <script src="/static/modals.js"></script>
-  <script src="/static/main.js"></script>
+<script type="module" src="/static/main.js"></script>
 </body>
 </html>

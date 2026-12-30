@@ -747,5 +747,15 @@
  "分辨率": "Resolution",
  "刷新率": "Refresh rate",
  "声道数": "Channels",
- "控制器": "Controller"
+ "控制器": "Controller",
+ "搜索": "Search",
+ "已选：": "Selected: ",
+ "点击直接运行上次玩过的机台": "Play the last run machine",
+ "画面": "Screens",
+ "机台": "Hardware",
+ "印刷": "Print",
+ "标识": "Marks",
+ "点击放大": "Click to enlarge",
+ "上一张": "Previous",
+ "下一张": "Next"
 }

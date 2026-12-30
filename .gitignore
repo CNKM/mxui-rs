@@ -1,6 +1,7 @@
 # build output
 /target/
 /dist/
+/node_modules/
 
 # runtime data (portable data dir next to the exe: config.json + mxui.db)
 /data/

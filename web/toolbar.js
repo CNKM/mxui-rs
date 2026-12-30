@@ -1,6 +1,14 @@
-'use strict';
 /* top bar: search, keyboard navigation, view switch, sort */
-/* ---------------- top bar events ---------------- */
+import { $, $$, debounce } from './util.js';
+import { S } from './state.js';
+import { closeModal } from './ui.js';
+import { closeCSelect } from './ui_kit.js';
+import { setFolder, persistSetting, renderFilterChips, toggleRail } from './app.js';
+import { reloadList, syncSelection, doRenderVisible, selectFirstResult, stepSelection, requestJumpFirst } from './list.js';
+import { loadHero } from './hero.js';
+import { runMachine, closeLightbox, lightboxStep } from './detail.js';
+
+/* ---------------- search ---------------- */
 $('#search').addEventListener('input', debounce(onSearchInput, 200));
 $('#search').addEventListener('focus', syncSelection);
 $('#search').addEventListener('blur', syncSelection);
@@ -16,7 +24,22 @@ function onSearchInput() {
   heroAfterSearch();
 }
 $('#search-clear').addEventListener('click', () => { $('#search').value = ''; onSearchInput(); $('#search').focus(); });
+
+/* ---------------- keyboard ---------------- */
+// Escape: close the open dropdown / lightbox / modal, otherwise clear the search box
 document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (closeCSelect()) return;
+  if (!$('#lightbox').classList.contains('hidden')) { closeLightbox(); return; }
+  if ($('#modal-root').lastElementChild) { closeModal(); return; }
+  if (document.activeElement === $('#search') && $('#search').value) { $('#search').value = ''; onSearchInput(); }
+});
+document.addEventListener('keydown', (e) => {
+  // the lightbox swallows the list shortcuts: ← / → flip through the gallery, everything else is ignored
+  if (!$('#lightbox').classList.contains('hidden')) {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); lightboxStep(e.key === 'ArrowRight' ? 1 : -1); }
+    return;
+  }
   const tag = (document.activeElement && document.activeElement.tagName) || '';
   if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && !$('#modal-root').lastElementChild) {
     e.preventDefault(); $('#search').focus(); $('#search').select();
@@ -27,8 +50,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' && document.activeElement === $('#search') && !$('#modal-root').lastElementChild) {
     // ArrowDown while typing in the search box jumps to the first game of the list; with no
     // results nothing happens
-    if ($('#search').value !== S.q) { onSearchInput(); UI.jumpFirstOnLoad = true; }
-    else if (S.total == null) UI.jumpFirstOnLoad = true;
+    if ($('#search').value !== S.q) { onSearchInput(); requestJumpFirst(); }
+    else if (S.total == null) requestJumpFirst();
     else if (selectFirstResult()) e.preventDefault();
     return;
   }
@@ -37,46 +60,8 @@ document.addEventListener('keydown', (e) => {
     stepSelection(e.key === 'ArrowDown' ? 1 : -1);
   }
 });
-// focus the search box; existing text is selected so typing replaces it
-function focusSearch() {
-  const inp = $('#search');
-  if (!inp) return;
-  inp.focus();
-  if (inp.value) inp.select();
-}
-// ArrowDown in the search box: select the first row of the list and hand the keyboard over to
-// the list (so the following arrows move through the results)
-function selectFirstResult() {
-  if (!(S.total > 0)) return false;
-  $('#list-wrap').scrollTop = 0;
-  S.selIdx = 0;
-  const inp = $('#search');
-  if (inp) inp.blur();
-  const r = S.cache.get(0);
-  if (r) selectMachine(r.n);
-  else fetchChunk(0, UI.listGen).then(() => { const rr = S.cache.get(0); if (rr) selectMachine(rr.n); });
-  return true;
-}
-function stepSelection(delta) {
-  if (S.total == null || S.total === 0) return;
-  let idx = -1;
-  for (const [i, r] of S.cache) if (r.n === S.selected) { idx = i; break; }
-  if (idx < 0 && Number.isFinite(S.selIdx) && S.selIdx < S.total) idx = S.selIdx; // selected row may have been evicted from the cache
-  if (delta < 0 && idx === 0) { focusSearch(); return; } // ArrowUp on the first row goes back to the search box
-  if (idx < 0) idx = 0; else idx = Math.max(0, Math.min(S.total - 1, idx + delta));
-  S.selIdx = idx; // keep the fallback position in sync with keyboard moves too
-  const r = S.cache.get(idx);
-  const wrap = $('#list-wrap');
-  const targetTop = S.view === 'list' ? idx * UI.rowH : Math.floor(idx / Math.max(1, gridCols())) * 226;
-  if (targetTop < wrap.scrollTop + 40 || targetTop > wrap.scrollTop + wrap.clientHeight - 80) wrap.scrollTop = Math.max(0, targetTop - 80);
-  if (r) selectMachine(r.n);
-  else { fetchChunk(Math.floor(idx / CHUNK), UI.listGen).then(() => { const rr = S.cache.get(idx); if (rr) selectMachine(rr.n); }); }
-}
-function gridCols() {
-  const w = $('#list-wrap').clientWidth - 8;
-  return Math.max(1, Math.floor((w + 12) / (218 + 12)));
-}
 
+/* ---------------- folder shortcuts / view switch / sort ---------------- */
 $('#btn-available').addEventListener('click', () => setFolder(S.folder === 'available' ? 'all' : 'available'));
 $('#btn-fav').addEventListener('click', () => setFolder(S.folder === 'favorite' ? 'all' : 'favorite'));
 $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
@@ -86,7 +71,7 @@ $$('#view-seg button').forEach((b) => b.addEventListener('click', () => {
   doRenderVisible();
   persistSetting({ view: S.view }); // keep the saved view (and the settings page) in sync
 }));
-$('#btn-rail').addEventListener('click', toggleRail);
+$('#btn-rail').addEventListener('click', () => toggleRail());
 $('#cur-folder').addEventListener('click', () => {
   // the chip only brings the category list back; it never changes the current category
   if ($('#layout').classList.contains('rail-collapsed')) toggleRail();

@@ -4,19 +4,28 @@
    path / text / select / vector) + Chinese description from INI_META,
    grouped into sub-tabs, with key/description search and dirty save.
    ============================================================ */
+import { esc, api, apiPost } from './util.js';
+import { T } from './i18n.js';
+import { toast } from './ui.js';
+import { closeCSelect, enhanceControls } from './ui_kit.js';
+import { INI_META } from './ini_meta.js';
+
 /* Unsaved mame.ini edits (key -> value) survive switching the settings tabs. */
 const iniDraft = {};
-function clearIniDraft() { for (const k of Object.keys(iniDraft)) delete iniDraft[k]; }
+let iniToken = 0;
+const dirpickBound = new WeakSet(); // settings bodies that already got the .path-browse delegate
+export function clearIniDraft() { for (const k of Object.keys(iniDraft)) delete iniDraft[k]; }
 
-async function renderIniTab(body) {
-  const token = (body._tok = (body._tok || 0) + 1);
+// returns the save function for the settings footer's single save button (or null when loading failed)
+export async function renderIniTab(body) {
+  const token = ++iniToken;
   closeCSelect();
   body.innerHTML = `<div style="display:flex;justify-content:center;padding:30px"><span class="spinner"></span></div>`;
   try {
     const ini = await api('/api/ini');
-    if (body._tok !== token) return;
+    if (token !== iniToken) return;
     if (!ini.exists) { body.innerHTML = `<div class="muted">${T('未找到 mame.ini（{path}）。请先在 MAME 目录生成配置（<span class="mono">mame.exe -createconfig</span>）。', { path: esc(ini.path) })}</div>`; return; }
-    const META = window.INI_META || {};
+    const META = INI_META || {};
     const TYPE_LABEL = { bool: T('开关'), num: T('数字'), path: T('路径'), text: T('文本'), enum: T('选择'), vec: T('多值') };
     const ctlHtml = (key, value) => {
       const m = META[key] || ['text', '', null];
@@ -85,8 +94,8 @@ async function renderIniTab(body) {
       `<div class="ini-empty hidden" id="ini-empty">${T('没有匹配的选项')}</div>`;
     body.innerHTML = html;
     enhanceControls(body);
-    if (!body._dirpickBound) {
-      body._dirpickBound = true;
+    if (!dirpickBound.has(body)) {
+      dirpickBound.add(body);
       body.addEventListener('click', (e) => {
         const b = e.target.closest('.path-browse');
         if (!b) return;
@@ -169,25 +178,26 @@ async function renderIniTab(body) {
       }));
     });
     // Called by the settings footer's single save button while this tab is active.
-    body._iniSave = async () => {
+    return async () => {
       const updates = {};
       body.querySelectorAll('.ini-item.dirty').forEach((it) => { updates[it.dataset.key] = readItem(it); });
       if (!Object.keys(updates).length) { toast(T('没有修改'), '', ''); return; }
       try {
-        const r = await api('/api/ini', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ updates }) });
+        const r = await apiPost('/api/ini', { updates });
         toast(T('mame.ini 已保存'), `${T('修改')} ${r.changed} ${T('项，原文件备份为 mame.ini.mxui-rs.bak')}`, 'ok');
         body.querySelectorAll('.ini-item.dirty').forEach((it) => { it.classList.remove('dirty'); it.dataset.orig = readItem(it); });
         for (const k of Object.keys(updates)) delete iniDraft[k];
       } catch (e) { toast(T('保存失败'), e.message, 'err'); }
     };
   } catch (e) { body.innerHTML = `<div class="muted">${T('读取 mame.ini 失败：')}${esc(e.message)}</div>`; }
+  return null;
 }
 
 /* ---------------- folder picker (mame.ini path options + MAME directory setting) ----------------
    Browsers cannot read an arbitrary folder path from a file dialog, so the directory listing comes
    from the local server (/api/fs). Picking fills the input: replaces its value, or appends with ';'
    when the option takes a path list (rompath, samplepath, ...) or already holds several entries. */
-window.openDirPicker = function openDirPicker(inp) {
+export function openDirPicker(inp) {
   const key = (inp.dataset && inp.dataset.k) || '';
   const multi = /path$/i.test(key) || inp.value.includes(';');
   const ov = document.createElement('div');
@@ -247,7 +257,7 @@ window.openDirPicker = function openDirPicker(inp) {
 /* ---------------- file picker (游戏名称列表) ----------------
    Same look as the folder picker, but also lists files matching the extension filter from
    /api/fs?files=<ext>. Clicking a file fills the input with its full path. */
-window.openFilePicker = function openFilePicker(inp, exts) {
+export function openFilePicker(inp, exts) {
   const spec = exts || 'lst';
   const ov = document.createElement('div');
   ov.className = 'dirpick';
