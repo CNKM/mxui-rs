@@ -114,17 +114,57 @@ pub fn folders_key(st: &Arc<AppState>, mame_dir: &std::path::Path) -> String {
     format!("{}|{}|{}|{}", machines_at, audit_at, favorites, folder_dir_sig(mame_dir))
 }
 
+/// Bump when the shape of the folder tree changes, so an old on-disk cache is ignored.
+const CACHE_VERSION: &str = "v1";
+
+fn disk_cache_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("folders_cache.json")
+}
+
+/// The persisted folder tree, only when it was written for the same fingerprint key.
+fn load_disk_cache(key: &str) -> Option<Value> {
+    let body = std::fs::read_to_string(disk_cache_path()).ok()?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    if v.get("version")?.as_str()? != CACHE_VERSION || v.get("key")?.as_str()? != key {
+        return None;
+    }
+    Some(v.get("tree")?.clone())
+}
+
+/// Persist the folder tree so the next start does not have to scan `machines` again.
+fn save_disk_cache(key: &str, tree: &Value) {
+    let body = serde_json::json!({ "version": CACHE_VERSION, "key": key, "tree": tree });
+    if let Ok(s) = serde_json::to_string(&body) {
+        let _ = std::fs::write(disk_cache_path(), s);
+    }
+}
+
+/// The folder tree for `key`: memory cache → on-disk cache (same fingerprint) → full scan.
+/// The memory lock is held while building so the warm thread and the first `/api/folders`
+/// request never run the same full-table scan twice in parallel.
+pub fn get_folders(st: &Arc<AppState>, mame_dir: &std::path::Path, key: &str) -> Result<Value, String> {
+    let mut g = crate::lock::lk(&st.folders_cache);
+    if let Some((k, v)) = g.as_ref() {
+        if k == key {
+            return Ok(v.clone());
+        }
+    }
+    if let Some(v) = load_disk_cache(key) {
+        *g = Some((key.to_string(), v.clone()));
+        return Ok(v);
+    }
+    let v = build_folders(st, mame_dir)?;
+    save_disk_cache(key, &v);
+    *g = Some((key.to_string(), v.clone()));
+    Ok(v)
+}
+
 /// Warm the folder counts right after the server starts (the art indexes are warmed by
 /// `spawn_art_warmer` once the library build is done, so they do not compete with it).
 pub fn warm_caches(st: Arc<AppState>) {
     let mame_dir = crate::lock::rd(&st.cfg).dir();
     let key = folders_key(&st, &mame_dir);
-    let cached = crate::lock::lk(&st.folders_cache).as_ref().map(|(k, _)| k.clone());
-    if cached.as_deref() != Some(key.as_str()) {
-        if let Ok(v) = build_folders(&st, &mame_dir) {
-            *crate::lock::lk(&st.folders_cache) = Some((key, v));
-        }
-    }
+    let _ = get_folders(&st, &mame_dir, &key);
 }
 
 /// Builds the whole folder tree from a single sequential pass over `machines`

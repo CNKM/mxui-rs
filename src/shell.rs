@@ -136,6 +136,46 @@ pub fn open_in_default_browser(url: &str) {
     }
 }
 
+/// Show a file in Windows Explorer with the file selected (falls back to opening the parent
+/// folder on other systems). The path is passed as a ShellExecuteW parameter string, never
+/// through a shell, so no cmd metacharacters are interpreted.
+#[cfg(windows)]
+pub fn reveal_in_explorer(path: &std::path::Path) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let p = path.to_string_lossy();
+    if p.contains('"') {
+        return Err("invalid path".to_string());
+    }
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = "explorer.exe\0".encode_utf16().collect();
+    let params = format!("/select,\"{}\"", p);
+    let params_w: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR(params_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed: {}", r.0 as isize))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn reveal_in_explorer(path: &std::path::Path) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(path);
+    let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(cmd).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Window geometry in logical (DIP) pixels: (x, y, inner width, inner height).
 pub type Geom = (i32, i32, i32, i32);
 

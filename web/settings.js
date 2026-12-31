@@ -18,6 +18,11 @@ function pathStatusText() {
   if (!i.mame_exe_exists) return `${T('未找到 mame.exe：')}${i.mame_exe || ''}`;
   return `MAME ${i.build || '?'} · ${fmtNum(i.machine_count)} ${T('台 · 校验')} ${i.audit_at ? new Date(i.audit_at * 1000).toLocaleString() : T('未校验')}${i.audit_summary ? T(' · ROM 完整 ') + fmtNum(i.audit_summary.available) + T(' 台') : ''}`;
 }
+function fmtSize(n) {
+  n = Number(n) || 0;
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
 export async function openSettings(tab = 'general') {
   const cfg = S.cfg || {};
   const html = `
@@ -27,6 +32,7 @@ export async function openSettings(tab = 'general') {
     <button class="modal-tab" data-st="paths">${T('路径')}</button>
     <button class="modal-tab" data-st="ini">${T('MAME 选项')}</button>
     <button class="modal-tab" data-st="appearance">${T('外观')}</button>
+    <button class="modal-tab" data-st="database">${T('数据库')}</button>
     <button class="modal-tab" data-st="log">${T('日志')}</button>
     <button class="modal-tab" data-st="about">${T('关于')}</button>
   </div>
@@ -58,7 +64,7 @@ export async function openSettings(tab = 'general') {
     iniSave = null;
     m.querySelectorAll('.modal-tab').forEach((b) => b.classList.toggle('active', b.dataset.st === curTab));
     // the save button always reads 保存设置 (no per-tab renaming: it confused people)
-    m.querySelector('#set-save').style.display = (curTab === 'about' || curTab === 'log') ? 'none' : '';
+    m.querySelector('#set-save').style.display = (curTab === 'about' || curTab === 'log' || curTab === 'database') ? 'none' : '';
     if (curTab === 'general') {
       body.innerHTML = `
       <div class="form-row"><div class="fl">${T('语言')}<small>${T('界面语言，保存后立即生效')}</small></div><select id="st-lang"><option value="zh">中文</option><option value="en">English</option></select></div>
@@ -97,6 +103,123 @@ export async function openSettings(tab = 'general') {
     } else if (curTab === 'ini') {
       closeCSelect();
       iniSave = await renderIniTab(body);
+    } else if (curTab === 'database') {
+      closeCSelect();
+      body.innerHTML = `
+      <div class="log-head">
+        <div class="log-meta"><span>${T('数据库文件')}</span><b class="mono log-name" id="db-path" role="button" tabindex="0"></b></div>
+        <div class="log-actions"><span class="log-size" id="db-size">${T('读取中…')}</span><button type="button" class="btn ghost sm" id="db-refresh">${T('刷新')}</button></div>
+      </div>
+      <div class="db-stats" id="db-stats"></div>
+      <div class="db-ops">
+        <div class="db-op">
+          <div class="db-op-text"><b>${T('整理数据库')}</b><small>${T('合并 WAL 后执行 VACUUM 重建数据库并更新查询统计（ANALYZE）。VACUUM 只回收已删除数据留下的空闲页，没有空闲页时文件大小不会变小，但会整理碎片、刷新统计。机台很多时约需几秒。')}</small></div>
+          <button type="button" class="btn ghost sm" id="db-optimize">${T('整理数据库')}</button>
+        </div>
+        <div class="db-op">
+          <div class="db-op-text"><b>${T('检查数据库')}</b><small>${T('执行 PRAGMA integrity_check，检查数据库页面与索引是否完整（只读，不改动数据）。')}</small></div>
+          <button type="button" class="btn ghost sm" id="db-integrity">${T('检查数据库')}</button>
+        </div>
+      </div>
+      <div class="muted db-note" id="db-note"></div>`;
+      const pathEl = body.querySelector('#db-path');
+      const sizeEl = body.querySelector('#db-size');
+      const statsEl = body.querySelector('#db-stats');
+      const noteEl = body.querySelector('#db-note');
+      const optBtn = body.querySelector('#db-optimize');
+      const integBtn = body.querySelector('#db-integrity');
+      const copyDbPath = async () => {
+        const full = pathEl.dataset.copy || '';
+        if (!full) return;
+        if (await copyText(full)) toast(T('已复制路径'), full, 'ok');
+        else toast(T('复制失败'), '', 'err');
+      };
+      pathEl.addEventListener('click', copyDbPath);
+      pathEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyDbPath(); } });
+      let optArmed = false, optTimer = null;
+      const disarmOpt = () => { optArmed = false; clearTimeout(optTimer); optBtn.textContent = T('整理数据库'); optBtn.classList.remove('armed'); };
+      const setBusy = (busy) => {
+        optBtn.disabled = busy;
+        integBtn.disabled = busy;
+        const tip = busy ? T('正在建库或校验 ROM，请稍后再试') : '';
+        optBtn.title = tip;
+        integBtn.title = tip;
+      };
+      const loadDb = async () => {
+        try {
+          const d = await api('/api/db');
+          const full = d.path || '';
+          pathEl.textContent = full.split(/[\\/]/).filter(Boolean).pop() || 'mxui.db';
+          pathEl.title = full;
+          pathEl.dataset.copy = full;
+          const total = (Number(d.size) || 0) + (Number(d.wal_size) || 0);
+          sizeEl.textContent = T('数据库大小：') + fmtSize(total);
+          sizeEl.title = fmtSize(d.size) + (d.wal_size ? ' + WAL ' + fmtSize(d.wal_size) : '');
+          const tiles = [
+            [T('机台总数'), fmtNum(d.machines)],
+            [T('已校验机台'), fmtNum(d.audited)],
+            [T('收藏'), fmtNum(d.favorites)],
+            [T('好玩度记录'), fmtNum(d.ratings)],
+            [T('游玩次数'), fmtNum(d.plays_total)],
+            [T('DAT 资料条目'), fmtNum(d.dats)],
+          ];
+          statsEl.innerHTML = tiles.map(([k, v]) => `<div class="db-stat"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+          const busy = !!d.busy || !!d.auditing;
+          setBusy(busy);
+          if (busy) disarmOpt();
+          noteEl.textContent = T('空闲页：{n}，可回收约 {size}', { n: fmtNum(Number(d.free_pages) || 0), size: fmtSize(Number(d.reclaimable) || 0) });
+        } catch (e) {
+          statsEl.innerHTML = '';
+          sizeEl.textContent = '';
+          noteEl.textContent = '';
+          toast(T('读取失败：'), (e && e.message) || '', 'err');
+        }
+      };
+      optBtn.addEventListener('click', async () => {
+        if (optBtn.disabled) return;
+        if (!optArmed) {
+          optArmed = true;
+          optBtn.textContent = T('再点一次确认整理');
+          optBtn.classList.add('armed');
+          optTimer = setTimeout(disarmOpt, 3000);
+          return;
+        }
+        disarmOpt();
+        optBtn.disabled = true;
+        integBtn.disabled = true;
+        optBtn.textContent = T('整理中…');
+        try {
+          const r = await apiPost('/api/db/optimize', {});
+          const freed = Number(r.freed) || 0;
+          toast(T('数据库已整理'), freed ? T('已回收 {n}，索引统计已更新', { n: fmtSize(freed) }) : T('没有可回收的空闲空间，已更新索引统计'), 'ok');
+          await loadDb();
+        } catch (e) {
+          toast(T('整理失败'), (e && e.message) || '', 'err');
+          await loadDb();
+        } finally {
+          disarmOpt(); // restore the label (整理数据库) now that the run is over
+        }
+      });
+      integBtn.addEventListener('click', async () => {
+        if (integBtn.disabled) return;
+        integBtn.disabled = true;
+        optBtn.disabled = true;
+        integBtn.textContent = T('检查中…');
+        try {
+          const r = await apiPost('/api/db/integrity', {});
+          const secs = ((Number(r.elapsed_ms) || 0) / 1000).toFixed(1);
+          if (r.healthy) toast(T('数据库完整'), T('未发现错误（用时 {n} 秒）', { n: secs }), 'ok');
+          else toast(T('数据库存在问题'), (r.messages || []).slice(0, 3).join('; '), 'err');
+        } catch (e) {
+          toast(T('检查失败'), (e && e.message) || '', 'err');
+        } finally {
+          integBtn.textContent = T('检查数据库');
+          integBtn.disabled = false;
+          optBtn.disabled = false;
+        }
+      });
+      body.querySelector('#db-refresh').addEventListener('click', loadDb);
+      await loadDb();
     } else if (curTab === 'log') {
       closeCSelect();
       body.innerHTML = `
@@ -120,7 +243,6 @@ export async function openSettings(tab = 'general') {
       pathEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyLogPath(); }
       });
-      const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`;
       const loadLog = async () => {
         view.textContent = T('读取中…');
         try {

@@ -133,14 +133,7 @@ pub(super) async fn api_folders(State(st): State<Arc<AppState>>) -> Result<Json<
     let v = blocking(move || -> Result<Value, String> {
         let mame_dir = crate::lock::rd(&st.cfg).dir();
         let key = folders::folders_key(&st, &mame_dir);
-        if let Some((k, v)) = crate::lock::lk(&st.folders_cache).as_ref() {
-            if *k == key {
-                return Ok(v.clone());
-            }
-        }
-        let v = folders::build_folders(&st, &mame_dir)?;
-        *crate::lock::lk(&st.folders_cache) = Some((key, v.clone()));
-        Ok(v)
+        folders::get_folders(&st, &mame_dir, &key)
     })
     .await??;
     Ok(Json(v))

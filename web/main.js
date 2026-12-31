@@ -13,6 +13,7 @@ import { initWindowChrome } from './modals.js';
 import { checkUpdateUi } from './update_ui.js';
 import './toolbar.js';
 import './detail.js';
+import './contextmenu.js';
 import './settings.js';
 
 /* ---------------- shell behaviours ---------------- */

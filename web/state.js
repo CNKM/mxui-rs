@@ -6,6 +6,9 @@
 
 export const ICON_MIN = 24, ICON_MAX = 96, ICON_DEFAULT = 32;
 
+// fields where "larger / newer first" is the natural order; everything else sorts A→Z
+export const SORT_DESC = new Set(['year', 'roms', 'chd', 'players', 'plays', 'rating', 'refresh']);
+
 export const S = {
   info: null,          // last /api/state snapshot
   cfg: {},             // config part of the snapshot

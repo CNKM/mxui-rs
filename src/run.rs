@@ -166,6 +166,44 @@ pub fn build_args(
     a
 }
 
+/// Quote one argument for a Windows command line (CommandLineToArgvW / MSVC rules).
+fn quote_win_arg(s: &str) -> String {
+    if !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c == '"') {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// The command line that `run` would launch for a machine (for the right-click "copy launch
+/// command" action). Mirrors `build_args`, including config extra args and an active IPS overlay.
+pub fn format_command(exe: &Path, args: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(args.len() + 1);
+    parts.push(quote_win_arg(&exe.to_string_lossy()));
+    for a in args {
+        parts.push(quote_win_arg(a));
+    }
+    parts.join(" ")
+}
+
 pub fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -303,6 +341,21 @@ mod tests {
         let opts = RunOpts::default();
         let a = build_args("pacman", &opts, "", "", None, None);
         assert!(!a.contains(&"-autosave".to_string()));
+    }
+
+    #[test]
+    fn command_line_quotes_only_when_needed() {
+        let exe = Path::new(r"G:\Game\Emue\MAME289\mame.exe");
+        let args = vec!["pacman".to_string(), "-skip_gameinfo".to_string()];
+        assert_eq!(format_command(exe, &args), r"G:\Game\Emue\MAME289\mame.exe pacman -skip_gameinfo");
+        let args = vec!["pacman".to_string(), "-rompath".to_string(), r"C:\a b\roms;D:\r".to_string()];
+        assert_eq!(
+            format_command(Path::new(r"C:\Program Files\mame\mame.exe"), &args),
+            r#""C:\Program Files\mame\mame.exe" pacman -rompath "C:\a b\roms;D:\r""#
+        );
+        assert_eq!(quote_win_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_win_arg(r"C:\dir with space\"), r#""C:\dir with space\\""#);
+        assert_eq!(quote_win_arg(""), r#""""#);
     }
 
     #[test]

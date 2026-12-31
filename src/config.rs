@@ -48,6 +48,10 @@ pub struct Config {
     pub lang: String,
     pub theme: String,
     pub view: String,
+    /// 列表排序方式（顶栏下拉的 value）：下次启动沿用上一次的选择
+    pub sort: String,
+    /// 排序方向："asc" / "desc"；空 = 跟随排序字段的自然方向（下次启动恢复用户上次的选择）
+    pub sort_dir: String,
     pub icon_size: u32,
     pub hide_console: bool,
     pub extra_args: String,
@@ -83,6 +87,8 @@ impl Default for Config {
             lang: "zh".to_string(),
             theme: "aurora".to_string(),
             view: "list".to_string(),
+            sort: "desc".to_string(),
+            sort_dir: String::new(),
             icon_size: ICON_DEFAULT,
             hide_console: true,
             extra_args: String::new(),
@@ -114,6 +120,28 @@ impl Config {
         self.icon_size = self.icon_size.clamp(ICON_MIN, ICON_MAX);
         if self.view != "grid" {
             self.view = "list".to_string();
+        }
+        // 排序方式：只接受界面提供的排序键，其余（旧配置缺失 / 手改错值）回退到默认「按名称排序」
+        if !matches!(
+            self.sort.as_str(),
+            "desc"
+                | "localized"
+                | "name"
+                | "year"
+                | "manufacturer"
+                | "driver"
+                | "roms"
+                | "chd"
+                | "players"
+                | "source"
+                | "plays"
+                | "rating"
+        ) {
+            self.sort = "desc".to_string();
+        }
+        // 排序方向：只接受 asc / desc；空或其它值 = 跟随排序字段的自然方向
+        if !matches!(self.sort_dir.as_str(), "asc" | "desc") {
+            self.sort_dir.clear();
         }
         if self.lang != "en" {
             self.lang = "zh".to_string();
@@ -320,6 +348,25 @@ mod tests {
         assert_eq!(c.icon_size, ICON_MAX);
         assert_eq!(c.mame_exe, "mame.exe");
         assert_eq!(c.port, 17890);
+    }
+
+    #[test]
+    fn sort_is_kept_and_unknown_values_fall_back() {
+        let c = parse_config(r#"{"sort":"year"}"#).unwrap();
+        assert_eq!(c.sort, "year");
+        let c = parse_config(r#"{"sort":"rating"}"#).unwrap();
+        assert_eq!(c.sort, "rating");
+        let c = parse_config(r#"{"sort":"year","sort_dir":"asc"}"#).unwrap();
+        assert_eq!(c.sort_dir, "asc");
+        let c = parse_config(r#"{"sort_dir":"desc"}"#).unwrap();
+        assert_eq!(c.sort_dir, "desc");
+        let c = parse_config(r#"{"sort_dir":"sideways"}"#).unwrap();
+        assert_eq!(c.sort_dir, "");
+        // missing in an old config -> default; garbage -> default
+        let c = parse_config(r#"{}"#).unwrap();
+        assert_eq!(c.sort, "desc");
+        let c = parse_config(r#"{"sort":"evil; DROP TABLE"}"#).unwrap();
+        assert_eq!(c.sort, "desc");
     }
 
     #[test]

@@ -22,6 +22,10 @@ pub(super) struct SettingsPatch {
     lang: Option<String>,
     theme: Option<String>,
     view: Option<String>,
+    /// 列表排序方式（顶栏下拉），写入 config.json 的 `sort`
+    sort: Option<String>,
+    /// 排序方向："asc" / "desc" / ""（跟随字段自然方向）
+    sort_dir: Option<String>,
     icon_size: Option<u32>,
     hide_console: Option<bool>,
     extra_args: Option<String>,
@@ -46,6 +50,12 @@ impl SettingsPatch {
         }
         if let Some(v) = self.view {
             c.view = v;
+        }
+        if let Some(v) = self.sort {
+            c.sort = v;
+        }
+        if let Some(v) = self.sort_dir {
+            c.sort_dir = v;
         }
         if let Some(v) = self.icon_size {
             c.icon_size = v;
@@ -305,6 +315,6 @@ pub(super) async fn api_log_get() -> Result<Json<Value>, ApiError> {
 /// POST /api/log/clear — delete mxui.log (and mxui.log.1); returns the freed byte count.
 pub(super) async fn api_log_clear() -> Result<Json<Value>, ApiError> {
     let freed = blocking(crate::logging::clear).await??;
-    crate::logging::log(format!("日志已清空（释放 {} 字节）", freed));
+    crate::logging::log(crate::tr!("日志已清空（释放 {} 字节）", freed));
     Ok(Json(json!({ "ok": true, "freed": freed })))
 }

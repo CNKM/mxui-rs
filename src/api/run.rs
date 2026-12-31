@@ -221,3 +221,72 @@ pub(super) async fn api_ips_apply(State(st): State<Arc<AppState>>, Json(b): Json
     .await?;
     res.map(Json)
 }
+
+/// The machine's ROM zip found through mame.ini's rompath (same lookup as the IPS dialog).
+fn resolve_game_zip(st: &AppState, name: &str) -> Option<PathBuf> {
+    let mame_dir = crate::lock::rd(&st.cfg).dir();
+    let (cloneof, romof) = match st.db.machine_detail(name).ok().flatten() {
+        Some(d) => (
+            d["cloneof"].as_str().unwrap_or("").to_string(),
+            d["romof"].as_str().unwrap_or("").to_string(),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let ini = MameIni::load(&mame_dir.join("mame.ini"));
+    let rom_dirs = crate::audit::rom_dirs_from_ini(&ini, &mame_dir);
+    ips::find_game_zip(&rom_dirs, &[name, cloneof.as_str(), romof.as_str()])
+}
+
+/// GET /api/game/{name}/launch — what the right-click menu needs: the ROM zip path and the exact
+/// command line a normal launch would use (MAME exe + args built by `run::build_args`).
+pub(super) async fn api_game_launch(State(st): State<Arc<AppState>>, Path(name): Path<String>) -> Result<Json<Value>, ApiError> {
+    let v = blocking(move || -> Result<Value, ApiError> {
+        let cfg = crate::lock::rd(&st.cfg).clone();
+        let mame_dir = cfg.dir();
+        let exe = cfg.mame_exe_path();
+        let ini = MameIni::load(&mame_dir.join("mame.ini"));
+        let ini_rompath = ini.get("rompath").unwrap_or_default();
+        let ips_zip = mame_dir.join("ipscache").join("roms").join(format!("{}.zip", name));
+        let (ips_rom, ips_cfg) = if ips_zip.is_file() {
+            (
+                Some(mame_dir.join("ipscache").join("roms")),
+                Some(mame_dir.join("ipscache").join("cfg")),
+            )
+        } else {
+            (None, None)
+        };
+        let args = run::build_args(&name, &RunOpts::default(), &cfg.extra_args, &ini_rompath, ips_rom.as_deref(), ips_cfg.as_deref());
+        let command = run::format_command(&exe, &args);
+        let game_file = resolve_game_zip(&st, &name);
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "exe": exe.to_string_lossy(),
+            "args": args,
+            "command": command,
+            "game_file": game_file.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        }))
+    })
+    .await??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub(super) struct RevealBody {
+    name: String,
+}
+
+/// POST /api/reveal-rom — open Explorer with the machine's ROM zip selected. The path is resolved
+/// server-side from the machine name (never accepted from the request).
+pub(super) async fn api_reveal_rom(State(st): State<Arc<AppState>>, Json(b): Json<RevealBody>) -> Result<Json<Value>, ApiError> {
+    let name = b.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad("bad name"));
+    }
+    let found = blocking(move || resolve_game_zip(&st, &name)).await?;
+    let Some(path) = found else {
+        return Err(ApiError::not_found(crate::tr!("未找到 ROM 文件（rompath 里没有这个机台的 zip）")));
+    };
+    crate::shell::reveal_in_explorer(&path).map_err(|e| ApiError::internal(crate::tr!("打开目录失败：{}", e)))?;
+    Ok(Json(json!({ "ok": true, "path": path.to_string_lossy() })))
+}

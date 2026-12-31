@@ -1,7 +1,7 @@
 /* core: state poll, folders / rail, filters, settings persistence, status bar */
 import { $, $$, esc, fmtNum, debounce, api, apiPost, getSettings } from './util.js';
 import { T, LANG_CODE } from './i18n.js';
-import { S, UI, ICON_MIN, ICON_MAX, ICON_DEFAULT } from './state.js';
+import { S, UI, ICON_MIN, ICON_MAX, ICON_DEFAULT, SORT_DESC } from './state.js';
 import { toast } from './ui.js';
 import { emitState } from './hooks.js';
 import { bus } from './bus.js';
@@ -165,22 +165,43 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) pollState();
 });
 
+// the sort direction button shows the current direction (↑ ascending / ↓ descending) and
+// switches it on click; its tooltip / aria-label follow the state and language
+export function syncSortDirBtn() {
+  const b = $('#sort-dir');
+  if (!b) return;
+  const asc = !!S.asc;
+  b.classList.toggle('asc', asc);
+  const tip = asc ? T('升序（点击切换为降序）') : T('降序（点击切换为升序）');
+  b.title = tip;
+  b.setAttribute('aria-label', tip);
+}
 export function applyConfigToUi() {
   const cfg = S.cfg || {};
   S.view = cfg.view === 'grid' ? 'grid' : 'list';
   S.excluded = Array.isArray(cfg.excluded) ? cfg.excluded.filter((x) => typeof x === 'string') : [];
+  // sort order and direction are saved in config.json (`sort` / `sort_dir`): restore both on start;
+  // an empty / missing sort_dir follows the field's natural direction
+  const sortSel = $('#sort');
+  S.sort = typeof cfg.sort === 'string' && Array.from(sortSel.options).some((o) => o.value === cfg.sort) ? cfg.sort : 'desc';
+  S.asc = cfg.sort_dir === 'asc' ? true : cfg.sort_dir === 'desc' ? false : !SORT_DESC.has(S.sort);
   $$('#view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.view === S.view));
-  $('#sort').value = S.sort;
+  sortSel.value = S.sort;
+  syncSortDirBtn();
   applyIconSize(cfg.icon_size || ICON_DEFAULT);
   applyRailState(!!cfg.rail_collapsed);
 }
 function applyRailState(collapsed) {
   const lay = $('#layout');
   if (lay) lay.classList.toggle('rail-collapsed', collapsed);
+  // the top-bar toggle is only shown while the rail is hidden; an open rail carries its own
+  // collapse button at the top (#rail-collapse inside .rail-head)
   const rb = $('#btn-rail');
   if (rb) {
-    rb.classList.toggle('active', !collapsed);
-    rb.title = collapsed ? T('展开左侧栏') : T('收起左侧栏');
+    rb.classList.toggle('hidden', !collapsed);
+    rb.classList.toggle('active', collapsed);
+    rb.title = T('展开左侧栏');
+    rb.setAttribute('aria-label', T('展开左侧栏'));
     rb.setAttribute('aria-pressed', String(!collapsed));
   }
   renderCurFolder(); // the chip's hint depends on whether the rail is visible

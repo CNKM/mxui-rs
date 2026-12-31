@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::AppState;
 
 mod art;
+mod dbadmin;
 mod fs;
 mod games;
 mod run;
@@ -182,6 +183,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/settings", get(settings::api_settings_get).post(settings::api_settings_set))
         .route("/api/log", get(settings::api_log_get))
         .route("/api/log/clear", post(settings::api_log_clear))
+        .route("/api/db", get(dbadmin::api_db_info))
+        .route("/api/db/optimize", post(dbadmin::api_db_optimize))
+        .route("/api/db/integrity", post(dbadmin::api_db_integrity))
         .route("/api/favorite", post(settings::api_favorite))
         .route("/api/last-folder", post(settings::api_last_folder))
         .route("/api/update", get(update::api_update))
@@ -197,6 +201,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(run::api_ips_import).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/api/ips/clear", post(run::api_ips_clear))
+        .route("/api/game/{name}/launch", get(run::api_game_launch))
+        .route("/api/reveal-rom", post(run::api_reveal_rom))
         .layer(axum::middleware::from_fn(local_only))
         .with_state(state)
 }

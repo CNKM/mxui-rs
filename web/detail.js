@@ -145,7 +145,7 @@ async function fillRomLocation(name, body) {
 /* ---------------- gallery (art tab) ---------------- */
 const ART_KIND_LABEL = {
   snap: T('游戏截图 Snap'), title: T('标题画面 Title'), flyer: T('宣传单 Flyer'), cabinet: T('街机框体 Cabinet'),
-  marquee: T('灯箱 Marquee'), cpanel: T('控制面板 CPanel'), pcb: T('电路板 PCB'), cover: T('封面 Cover'),
+  marquee: T('招牌 Marquee'), cpanel: T('控制面板 CPanel'), pcb: T('电路板 PCB'), cover: T('封面 Cover'),
   end: T('结局 End'), boss: 'Boss', logo: 'Logo', score: T('高分 Score'), versus: T('对战 Versus'),
   gameover: 'GameOver', select: T('选人 Select'), artpreview: T('艺术预览 Artwork'), howto: T('操作说明 HowTo'), icon: T('图标 Icon'),
 };

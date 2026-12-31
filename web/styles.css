@@ -111,7 +111,7 @@ body.anim-paused .blob { animation-play-state: paused; }
 .chip-btn:hover { color: var(--txt); border-color: var(--line-strong); background: rgba(255, 255, 255, .08); transform: translateY(-1px); }
 .chip-btn.active { color: #041018; background: var(--grad); border-color: transparent; font-weight: 700; box-shadow: 0 6px 24px rgba(129, 140, 248, .45); }
 .chip-btn .star { color: var(--star); font-size: 13px; }
-.chip-btn.active .star { color: #1b1300; }
+.chip-btn.active .star { color: var(--star); filter: drop-shadow(0 0 6px rgba(252, 211, 77, .9)); }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .dot.ok { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
 .dot.warn { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
@@ -868,3 +868,50 @@ body.has-ipc::after {
 
 .log-name { cursor: pointer; border-bottom: 1px dashed transparent; transition: color .15s, border-color .15s; }
 .log-name:hover, .log-name:focus-visible { color: var(--accent); border-bottom-color: rgba(34, 211, 238, .55); outline: none; }
+
+/* sidebar header: category label + collapse toggle; the top-bar toggle only appears while the rail is hidden */
+.rail-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 10px 0 14px; }
+.rail-head-title { font-size: 11px; letter-spacing: 1.8px; color: var(--txt-3); font-weight: 700; text-transform: uppercase; }
+.rail-collapse { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--accent); background: rgba(34, 211, 238, .10); border: 1px solid rgba(34, 211, 238, .38); transition: background .15s, color .15s, border-color .15s, box-shadow .15s; }
+.rail-collapse:hover { color: #a5f3fc; background: rgba(34, 211, 238, .24); border-color: rgba(34, 211, 238, .78); box-shadow: 0 0 14px rgba(34, 211, 238, .28); }
+.rail-collapse svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rail-head + .rail-scroll { padding-top: 6px; }
+
+/* ---- v1.8.8: sort direction button ---- */
+.sort-dir-btn { flex: none; width: 32px; height: 32px; border-radius: 7px; display: grid; place-items: center; color: var(--accent); background: rgba(34, 211, 238, .10); border: 1px solid rgba(34, 211, 238, .38); transition: background .15s, color .15s, border-color .15s; }
+.sort-dir-btn:hover { color: #a5f3fc; background: rgba(34, 211, 238, .24); border-color: rgba(34, 211, 238, .78); }
+.sort-dir-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.sort-dir-btn .sd-up { display: none; }
+.sort-dir-btn.asc .sd-up { display: block; }
+.sort-dir-btn.asc .sd-down { display: none; }
+
+/* ---- v1.8.8: keyboard shortcut help ---- */
+.sc-modal { width: min(540px, calc(100vw - 48px)); }
+.sc-body { display: flex; flex-direction: column; gap: 0; }
+.sc-row { display: flex; align-items: center; gap: 12px; padding: 7px 4px; border-bottom: 1px dashed rgba(255, 255, 255, .06); }
+.sc-row:last-of-type { border-bottom: none; }
+.sc-keys { flex: none; width: 156px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.sc-keys kbd { font-family: var(--mono); font-size: 11.5px; color: var(--txt); border: 1px solid var(--line-strong); border-radius: 5px; padding: 2px 7px; background: rgba(255, 255, 255, .06); min-width: 24px; text-align: center; }
+.sc-desc { color: var(--txt-2); font-size: 13px; line-height: 1.45; }
+.sc-note { margin-top: 10px; font-size: 12px; }
+
+/* ---- v1.8.8: right-click context menu ---- */
+.ctx-menu { position: fixed; z-index: 85; min-width: 210px; max-width: 320px; padding: 6px; border-radius: 10px; background: rgba(14, 18, 30, .96); border: 1px solid var(--line-strong); box-shadow: 0 16px 48px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .03) inset; backdrop-filter: blur(14px); display: flex; flex-direction: column; gap: 1px; animation: fadein .1s ease; }
+.ctx-title { padding: 6px 10px 7px; font-size: 11.5px; color: var(--txt-3); border-bottom: 1px solid var(--line); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 7px; font-size: 13px; color: var(--txt-2); text-align: left; transition: background .12s, color .12s; }
+.ctx-item:hover:not(:disabled) { background: rgba(34, 211, 238, .12); color: var(--txt); }
+.ctx-item:disabled { opacity: .38; cursor: default; }
+
+/* ---- v1.8.8: Settings → Database ---- */
+.db-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.db-stat { background: rgba(0, 0, 0, .24); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; min-width: 0; }
+.db-stat span { display: block; font-size: 11.5px; color: var(--txt-3); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-stat b { display: block; font-family: var(--mono); font-size: 17px; color: var(--txt); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-ops { display: flex; flex-direction: column; gap: 8px; }
+.db-op { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255, 255, 255, .02); }
+.db-op-text { min-width: 0; }
+.db-op-text b { display: block; font-size: 13px; color: var(--txt); }
+.db-op-text small { display: block; color: var(--txt-3); font-size: 12px; margin-top: 2px; line-height: 1.5; }
+.db-op .btn { flex: none; }
+.btn.armed { color: #fde68a; border-color: rgba(251, 191, 36, .55); background: rgba(251, 191, 36, .14); }
+.db-note { margin-top: 10px; font-size: 12px; }

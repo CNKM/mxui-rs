@@ -19,12 +19,12 @@
       <img class="brand-mark" src="/static/icon.png" alt="MXUI-RS">
       <div class="brand-text">
         <b>MXUI<span>·RS</span></b>
-        <small class="app-ver">v1.8.7</small>
+        <small class="app-ver">v1.8.8</small>
       </div>
     </div>
 
     <div class="top-actions">
-      <button class="icon-btn" id="btn-rail" title="收起左侧栏" data-i18n-title><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg></button>
+      <button class="icon-btn hidden" id="btn-rail" title="展开左侧栏" aria-label="展开左侧栏" data-i18n-title data-i18n-aria><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg></button>
       <button class="chip-btn" id="btn-fav" title="收藏夹" data-i18n-title><span class="star">★</span><span data-i18n>收藏夹</span></button>
       <div class="seg" id="view-seg" role="group" aria-label="视图" data-i18n-aria>
         <button data-view="list" title="列表视图" data-i18n-title><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
@@ -42,6 +42,10 @@
 
   <main class="layout" id="layout">
     <aside class="rail glass" id="rail">
+      <div class="rail-head">
+        <span class="rail-head-title" data-i18n>分类</span>
+        <button type="button" class="rail-collapse" id="rail-collapse" title="收起左侧栏" aria-label="收起左侧栏" data-i18n-title data-i18n-aria><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></svg></button>
+      </div>
       <div class="rail-scroll" id="rail-tree"></div>
       <div class="rail-foot">
         <div class="rail-foot-row"><span id="rail-build">MAME —</span><span id="rail-count">—</span></div>
@@ -92,6 +96,7 @@
               <option value="rating" data-i18n>按好玩度排序</option>
             </select>
           </div>
+          <button type="button" class="sort-dir-btn" id="sort-dir" title="降序（点击切换为升序）" aria-label="降序（点击切换为升序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="sd-up" d="M12 19V5M6 11l6-6 6 6"/><path class="sd-down" d="M12 5v14M6 13l6 6 6-6"/></svg></button>
           <div class="search-wrap">
             <svg viewBox="0 0 24 24" class="ico"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
             <input id="search" type="text" autocomplete="off" spellcheck="false" placeholder="搜索游戏名 / 中文名 / 拼音首字母 / 厂商…" data-i18n-ph>
@@ -134,7 +139,7 @@
     </div>
     <div class="status-right">
       <span id="status-info" class="status-info"></span>
-      <span class="status-keys"><kbd>/</kbd><span data-i18n>搜索</span><kbd>Enter</kbd><span data-i18n>启动</span><kbd>↑</kbd><kbd>↓</kbd><span data-i18n>选择</span></span>
+      <span class="status-keys"><kbd>/</kbd><span data-i18n>搜索</span><kbd>Enter</kbd><span data-i18n>启动</span><kbd>↑</kbd><kbd>↓</kbd><span data-i18n>选择</span><kbd>F1</kbd><span data-i18n>快捷键帮助</span></span>
       <span id="status-running"></span>
       <button class="btn tiny danger hidden" id="btn-stop" data-i18n>■ 停止</button>
     </div>
